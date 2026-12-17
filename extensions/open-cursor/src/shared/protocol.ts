@@ -228,8 +228,28 @@ export interface SlashCommandInfo {
 	readonly source: string;
 }
 
+/** Ephemeral composer state. Never includes microphone data or the native capture token. */
+export interface LiveCallState {
+	readonly chatId: string;
+	readonly session: number;
+	readonly startedAt?: number;
+	readonly micMuted: boolean;
+	readonly speakerMuted: boolean;
+	readonly speed: number;
+	readonly caption?: { readonly who: 'You' | 'Gemini'; readonly text: string };
+}
+
+export const LIVE_SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
+export type LiveControl = { readonly type: 'liveControl'; readonly chatId: string } & (
+	| { readonly action: 'start' }
+	| { readonly action: 'mic' | 'speaker' | 'end' | 'transcript'; readonly session: number }
+	| { readonly action: 'speed'; readonly session: number; readonly speed: number }
+);
+
 export type HostMessageExt =
 	| HostMessage
+	| { readonly type: 'liveCall'; readonly call: LiveCallState | null }
+	| { readonly type: 'liveLevels'; readonly session: number; readonly input: number; readonly output: number }
 	/** After a revert: the removed message goes back into the composer without overwriting what is typed there. */
 	| { readonly type: 'restoreDraft'; readonly chatId: string; readonly text: string; readonly context: ContextItem[] }
 	/** Reply to `requestSlashCommands`; also pushed whenever commands change. */
@@ -294,6 +314,7 @@ export interface AgentStatus {
 
 export type WebviewMessageExt =
 	| WebviewMessage
+	| LiveControl
 	| { readonly type: 'requestSlashCommands' }
 	| { readonly type: 'requestActiveEditor' }
 	/** Start screen actions that hand off to the workbench. */

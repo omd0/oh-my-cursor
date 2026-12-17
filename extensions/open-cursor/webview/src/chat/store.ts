@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type {
-	AgentStatus, ApiProviderStatus, Chat, ChatMessage, LocalServerStatus, ChatMode, ChatSummary, ContextItem, HostMessageExt, ModelOption, NoticeCard, PendingFileEdit, SlashCommandInfo, UiSettings,
+	AgentStatus, ApiProviderStatus, Chat, ChatMessage, LocalServerStatus, ChatMode, ChatSummary, ContextItem, HostMessageExt, LiveCallState, ModelOption, NoticeCard, PendingFileEdit, SlashCommandInfo, UiSettings,
 } from '../../../src/shared/protocol';
 import { loadUiState } from './host';
 import { restoreOmitted } from '../../../src/agent/snapshot';
@@ -16,6 +16,7 @@ export interface Overrides {
 
 export interface State {
 	ready: boolean;
+	liveCall?: LiveCallState;
 	chats: Record<string, Chat>;
 	summaries: ChatSummary[];
 	openIds: string[];
@@ -215,6 +216,8 @@ function hostReducer(s: State, m: HostMessageExt): State {
 			if (s.activeId === m.chatId) { return { ...s, view: 'chat' }; }
 			return applyCarry({ ...s, activeId: m.chatId, view: 'chat' }, m.chatId);
 		}
+		case 'liveCall':
+			return { ...s, liveCall: m.call ?? undefined };
 		case 'models':
 			return { ...s, models: m.models };
 		case 'settings':
@@ -260,6 +263,7 @@ function hostReducer(s: State, m: HostMessageExt): State {
 			return { ...s, view: 'chat', connectHidden: false };
 		case 'notice':
 			return { ...s, notice: m.notice };
+		case 'liveLevels':
 		case 'mentionResults':
 			return s; // consumed by the composer through a subscription
 	}

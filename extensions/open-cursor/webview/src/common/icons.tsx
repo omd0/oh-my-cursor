@@ -6,6 +6,10 @@ import type { CSSProperties, ReactElement } from 'react';
 
 /** Hand drawn 16px icons, 1.5px stroke, currentColor. Paths are in a 16x16 box. */
 const PATHS = {
+	mic: 'M5.75 4a2.25 2.25 0 0 1 4.5 0v3.5a2.25 2.25 0 0 1-4.5 0zM3.25 7.5a4.75 4.75 0 0 0 9.5 0M8 12.25v2',
+	micOff: 'M6.2 2.65A2.25 2.25 0 0 1 10.25 4v2.5M5.75 5.75V7.5a2.25 2.25 0 0 0 3.7 1.72M3.25 7.5a4.75 4.75 0 0 0 8 3.45M12.6 8.7l.15-1.2M8 12.25v2M2 2l12 12',
+	speaker: 'M1.5 6h3L8 3v10l-3.5-3h-3zM10.5 5.5a3.5 3.5 0 0 1 0 5M12.5 3.25a6.5 6.5 0 0 1 0 9.5',
+	speakerOff: 'M1.5 6h3L8 3v10l-3.5-3h-3zM10.75 6.25l3.5 3.5m0-3.5-3.5 3.5',
 	plus: 'M8 3.25v9.5M3.25 8h9.5',
 	minus: 'M3.25 8h9.5',
 	x: 'M4 4l8 8M12 4l-8 8',

@@ -294,6 +294,8 @@ export function App(): ReactElement {
 			dispatch({ kind: 'host', m });
 		};
 		const off = onHostMessage(m => {
+			// The composer paints volume changes directly, outside the chat render loop.
+			if (m.type === 'liveLevels') { return; }
 			if (pending) { const p = pending.then(() => apply(m)); pending = p; return; }
 			apply(m);
 		});
@@ -345,7 +347,8 @@ export function App(): ReactElement {
 	shown.current = chat;
 	const wide = useWide();
 	const reviewFiles = useMemo(() => state.pendingEdits.filter(f => !f.chatId || f.chatId === chat?.id), [state.pendingEdits, chat?.id]);
-	const isHome = !!chat && chat.messages.length === 0;
+	const liveCall = state.liveCall?.chatId === chat?.id ? state.liveCall : undefined;
+	const isHome = !!chat && chat.messages.length === 0 && !liveCall;
 	const { stageRef, dockRef } = useStageMotion(isHome, state.ready && !!chat && state.view !== 'history');
 	// Coming back to the start screen, the connect panel waits until the composer has glided into
 	// place; building it mid-glide is what made the first New chat stutter.
@@ -396,7 +399,7 @@ export function App(): ReactElement {
 		dispatch({ kind: 'view', view: 'chat' });
 	};
 	const contexts: ContextItem[] = state.contexts[chat.id] ?? [];
-	const home = chat.messages.length === 0;
+	const home = isHome;
 	// Untouched chats are not worth listing; the open one still shows so you can see where you are.
 	const listed = state.summaries.filter(s => s.id === state.activeId || s.title !== 'New chat');
 	const recent = listed.filter(s => s.id !== chat.id && s.updatedAt > 0).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 4);
@@ -451,6 +454,7 @@ export function App(): ReactElement {
 						{reviewFiles.length > 0 ? <ReviewBar files={reviewFiles} chatId={chat.id} /> : null}
 						<Composer
 							chat={effectiveChat}
+							liveCall={liveCall}
 							models={state.models}
 							settings={state.settings}
 							mode={mode}

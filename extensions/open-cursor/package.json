@@ -53,6 +53,20 @@
 	"contributes": {
 		"commands": [
 			{
+				"command": "openCursor.live.start",
+				"title": "Start Gemini Live Voice Chat",
+				"category": "OpenCursor",
+				"enablement": "!openCursor.liveActive",
+				"icon": "$(mic)"
+			},
+			{
+				"command": "openCursor.live.stop",
+				"title": "Stop Gemini Live Voice Chat",
+				"category": "OpenCursor",
+				"enablement": "openCursor.liveActive",
+				"icon": "$(debug-stop)"
+			},
+			{
 				"command": "openCursor.chat.open",
 				"title": "Focus Chat / Add Selection to Chat",
 				"category": "OpenCursor"
@@ -793,6 +807,23 @@
 						"type": "string",
 						"default": "auto",
 						"markdownDescription": "Embedding model for the codebase index: `auto` (OpenAI key, then Gemini key, then an embedding model found on Ollama, LM Studio or the custom server) or `provider/model`, for example `openai/text-embedding-3-large`, `google/gemini-embedding-001`, `ollama/nomic-embed-text`, `lmstudio/text-embedding-nomic-embed-text-v1.5` or `custom/embeddinggemma` for any OpenAI-compatible server at `#openCursor.providers.custom.baseUrl#`. Changing it rebuilds the index."
+					}
+				}
+			},
+			{
+				"title": "OpenCursor: Gemini Live",
+				"properties": {
+					"openCursor.live.confirmBeforeSend": {
+						"type": "boolean",
+						"scope": "application",
+						"default": false,
+						"description": "Review each voice message before Gemini sends it to Agent in the current chat. This does not change Agent permissions. Applies to new voice sessions."
+					},
+					"openCursor.live.readReplies": {
+						"type": "boolean",
+						"scope": "application",
+						"default": true,
+						"description": "Share final Agent replies to voice requests with Google so Gemini Live can read them aloud. Applies to new voice sessions."
 					}
 				}
 			},

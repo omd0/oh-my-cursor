@@ -7,9 +7,10 @@ import {
 	useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
 	type ClipboardEvent, type DragEvent, type KeyboardEvent, type ReactElement,
 } from 'react';
-import type { Chat, ChatMode, ContextItem, ContextKind, ModelOption, SlashCommandInfo, UiSettings } from '../../../src/shared/protocol';
+import type { Chat, ChatMode, ContextItem, ContextKind, LiveCallState, ModelOption, SlashCommandInfo, UiSettings } from '../../../src/shared/protocol';
 import { Icon } from '../common/icons';
 import { HelpChip } from './help';
+import { LiveCall } from './liveCall';
 import { EffortMenu, MOD, ModeMenu, ModelMenu, PermissionMenu } from './menus';
 import { onHostMessage, post } from './host';
 import { ContextPill } from './parts';
@@ -61,8 +62,9 @@ function ContextRing({ usage }: { readonly usage: NonNullable<Chat['contextUsage
 	);
 }
 
-export function Composer({ chat, models, settings, mode, modelId, text, contexts, activeFile, suggestDismissed, slash, hasUsableModel, focusNonce, onText, onContexts, onMode, onModel, onEditLast, onDismissSuggest, onOpenHistory, onNewChat, onConnect }: {
+export function Composer({ chat, liveCall, models, settings, mode, modelId, text, contexts, activeFile, suggestDismissed, slash, hasUsableModel, focusNonce, onText, onContexts, onMode, onModel, onEditLast, onDismissSuggest, onOpenHistory, onNewChat, onConnect }: {
 	readonly chat: Chat;
+	readonly liveCall?: LiveCallState;
 	readonly models: readonly ModelOption[];
 	readonly settings: UiSettings;
 	readonly mode: ChatMode;
@@ -86,6 +88,22 @@ export function Composer({ chat, models, settings, mode, modelId, text, contexts
 	readonly onConnect: () => void;
 }): ReactElement {
 	const ref = useRef<HTMLTextAreaElement>(null);
+	const wrapper = useRef<HTMLDivElement>(null);
+	const session = liveCall?.session;
+	useEffect(() => {
+		const el = wrapper.current;
+		if (!el || session === undefined) { return; }
+		const off = onHostMessage(m => {
+			if (m.type !== 'liveLevels' || m.session !== session) { return; }
+			el.style.setProperty('--live-input', String(m.input));
+			el.style.setProperty('--live-output', String(m.output));
+		});
+		return () => {
+			off();
+			el.style.removeProperty('--live-input');
+			el.style.removeProperty('--live-output');
+		};
+	}, [session]);
 	const [caret, setCaret] = useState(0);
 	const [mentionKind, setMentionKind] = useState<ContextKind | undefined>(undefined);
 	const [items, setItems] = useState<ContextItem[]>([]);
@@ -341,7 +359,7 @@ export function Composer({ chat, models, settings, mode, modelId, text, contexts
 	const canSend = text.trim().length > 0 || contexts.length > 0;
 
 	return (
-		<div className="oc-composer-wrap">
+		<div className="oc-composer-wrap" ref={wrapper}>
 			{imageNote ? <div className="oc-notice" role="status"><span>{imageNote}</span></div> : null}
 			{!hasUsableModel ? (
 				<div className="oc-notice">
@@ -350,6 +368,7 @@ export function Composer({ chat, models, settings, mode, modelId, text, contexts
 					<button type="button" className="oc-linkbtn" onClick={() => post({ type: 'openSettings', section: 'models' })}>Open settings</button>
 				</div>
 			) : null}
+			{liveCall ? <LiveCall key={liveCall.session} call={liveCall} /> : null}
 			<div
 				className={'oc-composer is-' + mode + (dragging ? ' is-dragging' : '')}
 				onDragOver={e => { if (e.dataTransfer.types.length) { e.preventDefault(); setDragging(true); } }}
@@ -449,6 +468,12 @@ export function Composer({ chat, models, settings, mode, modelId, text, contexts
 							<Icon name="at" size={15} />
 						</button>
 					)}
+					{!liveCall && mode !== 'help' ? (
+						<button type="button" className="oc-iconbtn oc-live-start" title="Start Gemini Live Voice Chat" aria-label="Start Gemini Live Voice Chat"
+							onClick={() => post({ type: 'liveControl', chatId: chat.id, action: 'start' })}>
+							<Icon name="mic" size={16} />
+						</button>
+					) : null}
 					{running ? (
 						<>
 							{canSend ? (

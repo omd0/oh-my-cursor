@@ -5,6 +5,7 @@
 
 import './openCursorDiff.js';
 import './openCursorInlineEdit.js';
+import './openCursorLive.js';
 import { Registry } from '../../../../platform/registry/common/platform.js';
 import { Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../../platform/configuration/common/configurationRegistry.js';
 import { MenuId, MenuRegistry } from '../../../../platform/actions/common/actions.js';

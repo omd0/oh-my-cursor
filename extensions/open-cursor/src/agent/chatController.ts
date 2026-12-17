@@ -7,6 +7,7 @@ import { resolvePath } from '../context/paths';
 import { stripAnsi } from '../terminal/logic';
 import { handoffBrief, isLimitError } from './handoff';
 import { apiEffort } from './effort';
+import { GeminiLiveController, type VoiceTask } from './geminiLiveController';
 import * as vscode from 'vscode';
 import * as fs from 'fs';
 import * as nodePath from 'path';
@@ -67,6 +68,7 @@ export interface IChatController extends vscode.Disposable {
 
 interface Runtime {
 	running: boolean;
+	voiceTask?: VoiceTask;
 	abort?: AbortController;
 	approvals: Map<string, (d: Decision) => void>;
 	idle: Promise<void>;
@@ -83,6 +85,7 @@ interface Runtime {
 
 interface TurnState {
 	readonly sc: StoredChat;
+	lastVoiceProgress?: number;
 	readonly rt: Runtime;
 	readonly parts: MessagePart[];
 	msg: AssistantMessage;
@@ -187,6 +190,9 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 
 	private readonly connect: ConnectService;
 	private readonly help: HelpNavigator;
+	private readonly live: GeminiLiveController;
+	// Keep voice callbacks out of persisted chats and webview messages, including queued requests.
+	private readonly voiceTasks = new WeakMap<SendRequest, VoiceTask>();
 	/** The last chat that was not Help, so leaving Help goes back to it. */
 	private lastWorkChatId: string | undefined;
 
@@ -203,6 +209,34 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		this.store.isBusy = id => !!this.runtimes.get(id)?.running;
 		this.lastWorkChatId = ctx.workspaceState.get<string>(LAST_WORK_CHAT_KEY);
 		this.ready = this.store.init();
+		this.live = new GeminiLiveController(ctx, {
+			publish: call => this.post({ type: 'liveCall', call }),
+			levels: (session, input, output) => this.post({ type: 'liveLevels', session, input, output }),
+			open: async () => {
+				await this.ready;
+				await this.reveal();
+				const current = await this.ensureActive();
+				if (current.chat.mode === 'help') { await this.leaveHelp(); }
+				else { await this.activate(current); }
+			},
+			activeId: () => this.view?.visible && this.store.activeChatId === this.lastWorkChatId ? this.store.activeChatId : undefined,
+			control: (id, callId, action) => {
+				const rt = this.runtimes.get(id);
+				if (!rt?.running) { return 'idle'; }
+				if (rt.voiceTask?.callId !== callId) { return 'unavailable'; }
+				if (action === 'cancel') { void this.stop(id); return 'stopping'; }
+				return rt.stopped ? 'stopping' : rt.approvals.size ? 'needs_input' : 'working';
+			},
+			submit: (id, text, task) => {
+				const request: SendRequest = { text, mode: 'agent', context: [], modelId: this.activeModelId() };
+				this.voiceTasks.set(request, task);
+				void this.onSend(id, request).catch(() => {
+					task.onReply?.();
+					void vscode.window.showErrorMessage('OpenCursor could not run the voice request. Check the chat and try again.');
+				});
+			},
+		});
+		this.disposables.push(this.live);
 	}
 
 	flush(): Promise<void> {
@@ -297,7 +331,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		const sub: vscode.Disposable[] = [];
 		sub.push(view.webview.onDidReceiveMessage((m: WebviewMessage) => { void this.onMessage(m).catch(err => console.error('[open-cursor] message failed', m?.type, err)); }));
 		sub.push(view.onDidChangeVisibility(() => {
-			if (!view.visible) { this.setChatFocused(false); }
+			if (!view.visible) { this.live.stop(); this.setChatFocused(false); }
 			void this.ctx.globalState.update(CHAT_VISIBLE_KEY, view.visible);
 			if (view.visible) {
 				this.post({ type: 'pendingEdits', files: this.services.pendingEdits.getFiles() });
@@ -307,7 +341,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		}));
 		sub.push(view.onDidDispose(() => {
 			sub.forEach(s => s.dispose());
-			if (this.view === view) { this.view = undefined; this.webviewReady = false; this.setChatFocused(false); }
+			if (this.view === view) { this.live.stop(); this.view = undefined; this.webviewReady = false; this.setChatFocused(false); }
 		}));
 		this.viewResolved?.();
 	}
@@ -407,6 +441,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 	private async onMessage(m: WebviewMessage | WebviewMessageExt): Promise<void> {
 		await this.ready;
 		switch (m.type) {
+			case 'liveControl': return this.live.handleControl(m);
 			case 'requestSlashCommands': return this.postSlashCommands();
 			case 'requestActiveEditor': return this.postActiveEditor();
 			case 'agentAction': return this.onAgentAction(m.id, m.action);
@@ -504,6 +539,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			type: 'init', chats: this.store.summaries(), openChatIds: openIds, activeChat: sc.chat, models: this.modelOptions,
 			settings: readUiSettings(), pendingEdits: this.services.pendingEdits.getFiles(), workspaceName: vscode.workspace.name,
 		});
+		this.live.publishState();
 		if (this.notice) { this.post({ type: 'notice', notice: this.notice }); }
 		const queued = this.outbox.splice(0);
 		for (const q of queued) { this.post(q); }
@@ -781,6 +817,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 	}
 
 	private async activate(sc: StoredChat): Promise<void> {
+		this.live.onChatChanged(sc.chat.id);
 		this.repairChat(sc);
 		const open = this.store.openChatIds.includes(sc.chat.id) ? this.store.openChatIds : [...this.store.openChatIds, sc.chat.id];
 		this.store.setOpen(open, sc.chat.id);
@@ -1050,16 +1087,18 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		const effective = handled ?? req;
 
 		const rt = this.runtime(chatId);
-		if (rt.running) {
-			sc.chat.queued = [...sc.chat.queued, { id: newId('q'), text: effective.text, context: effective.context }];
-			this.touch(sc);
-			this.postChatNow(sc);
-			return;
-		}
-		if (sc.chat.queued.length && !fromQueue) {
-			// earlier messages never went out (an error, a stop, a reload): they go first, so the order holds
-			sc.chat.queued = [...sc.chat.queued, { id: newId('q'), text: effective.text, context: effective.context }];
-			this.dequeue(sc, rt, true);
+		if (rt.running || (sc.chat.queued.length && !fromQueue)) {
+			const queued = { id: newId('q'), text: effective.text, context: effective.context };
+			const task = this.voiceTasks.get(effective);
+			if (task) { this.voiceTasks.set(queued, task); }
+			sc.chat.queued = [...sc.chat.queued, queued];
+			if (rt.running) {
+				this.touch(sc);
+				this.postChatNow(sc);
+			} else {
+				// Earlier messages survived a stop, error or reload. Send them first.
+				this.dequeue(sc, rt, true);
+			}
 			return;
 		}
 		await this.startTurn(sc, effective);
@@ -1244,8 +1283,10 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		const rt = this.runtime(sc.chat.id);
 		rt.settled = false;
 		try {
+			rt.voiceTask = this.voiceTasks.get(req);
 			await this.runTurn(sc, req);
 		} catch (e) {
+			rt.voiceTask = undefined;
 			if (!rt.settled) {
 				rt.running = false;
 				rt.abort = undefined;
@@ -1338,6 +1379,13 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 				this.addError(turn, `Something went wrong: ${e instanceof Error ? e.message : String(e)}`, 'retry');
 			}
 		} finally {
+			const onReply = rt.voiceTask?.onReply;
+			rt.voiceTask = undefined;
+			if (onReply) {
+				// Only the final answer, never earlier progress, tool output or thinking.
+				const last = turn.parts[turn.parts.length - 1];
+				onReply(!rt.stopped && !rt.abort?.signal.aborted && !turn.errored && last?.type === 'text' ? last.text : undefined);
+			}
 			await this.finishTurn(turn, isFirst, req.text);
 		}
 	}
@@ -1380,7 +1428,10 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			sc.chat.queued = sc.chat.queued.slice(1);
 			this.touch(sc);
 			this.postChatNow(sc);
-			void this.onSend(sc.chat.id, { text: next.text, context: next.context }, true).catch(() => undefined);
+			const request = { text: next.text, context: next.context };
+			const task = this.voiceTasks.get(next);
+			if (task) { this.voiceTasks.set(request, task); }
+			void this.onSend(sc.chat.id, request, true).catch(() => task?.onReply?.());
 		}
 	}
 
@@ -1442,6 +1493,12 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		if (i === -1) { turn.parts.push(part); } else { turn.parts[i] = part; }
 		const ready = part.status === 'awaiting-approval';
 		const wasWaiting = turn.sc.chat.status === 'awaiting-approval';
+		// Report activity, never command arguments, paths, or tool output.
+		if (turn.rt.voiceTask && !turn.rt.stopped && !wasWaiting && part.status === 'done'
+			&& Date.now() - (turn.lastVoiceProgress ?? turn.msg.createdAt) >= 30_000) {
+			turn.lastVoiceProgress = Date.now();
+			turn.rt.voiceTask.progress('working');
+		}
 		if (ready) { turn.sc.chat.status = 'awaiting-approval'; }
 		else if (wasWaiting && !turn.parts.some(p => p.type === 'tool' && p.status === 'awaiting-approval')) { turn.sc.chat.status = 'running'; }
 		if (ready || wasWaiting) { this.postChats(); }
@@ -1466,8 +1523,10 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 
 	private requestApproval(turn: TurnState, part: ToolPart): Promise<Decision> {
 		return new Promise<Decision>(resolve => {
+			turn.rt.voiceTask?.progress('needs_input');
 			turn.rt.approvals.set(part.id, d => {
 				turn.rt.approvals.delete(part.id);
+				if (!turn.rt.stopped && !turn.rt.approvals.size) { turn.rt.voiceTask?.progress('working'); }
 				if (d === 'allowAlways' && part.command) { this.sessionAllow.add(suggestAllowPrefix(part.command.text)); }
 				resolve(d);
 			});

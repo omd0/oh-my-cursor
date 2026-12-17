@@ -407,7 +407,101 @@ button.oc-tray-head:hover { color: var(--oc-fg); }
 .oc-review-file:hover .oc-review-file-actions, .oc-review-file:focus-within .oc-review-file-actions { opacity: 1; }
 .oc-review-file-actions .oc-iconbtn { width: 22px; height: 22px; }
 
-.oc-composer-wrap { position: relative; z-index: 2; }
+.oc-composer-wrap {
+	position: relative; z-index: 2;
+	--live-glow: var(--oc-link);
+	--live-input: 0;
+	--live-output: 0;
+	--live-level: max(var(--live-input), var(--live-output));
+}
+
+/* The call sits behind the wider input, below review and queued items. */
+.oc-live {
+	--live-size: 31px;
+	--live-button: color-mix(in srgb, var(--oc-fg) 8%, transparent);
+	position: relative; margin: 6px 3.3% -16px; padding-bottom: 21px;
+	border-radius: 18px 18px 0 0; border: 1px solid var(--oc-stroke); border-bottom: none;
+	background: radial-gradient(ellipse 78% 58% at 50% 108%, color-mix(in srgb, var(--live-glow) 18%, transparent), transparent),
+		color-mix(in srgb, var(--oc-bg) 78%, var(--oc-bg-editor));
+	color: var(--oc-fg);
+}
+/* Microphone on the left, Gemini playback on the right. The two can overlap. */
+.oc-live::before, .oc-live::after {
+	content: ''; position: absolute; bottom: 14px; width: 72%; height: min(38%, 84px); pointer-events: none;
+	background: radial-gradient(ellipse 50% 100% at 50% 100%, var(--live-glow), transparent);
+	opacity: calc(.18 + var(--level) * .59);
+	transform-origin: center bottom;
+	transform: scaleY(calc(.38 + var(--level) * 1.1));
+	transition: opacity var(--oc-dur) var(--oc-ease), transform var(--oc-dur) var(--oc-ease);
+}
+.oc-live::before { left: -3%; --level: var(--live-input); }
+.oc-live::after { right: -3%; --level: var(--live-output); }
+@media (prefers-reduced-motion: reduce) {
+	.oc-live::before, .oc-live::after { transform: none; transition: opacity 250ms ease; }
+}
+.oc-live + .oc-composer {
+	border-radius: 17px; padding: 12px; gap: 11px;
+	background: linear-gradient(100deg, transparent, color-mix(in srgb, var(--live-glow) 7%, transparent), transparent), color-mix(in srgb, var(--oc-bg) 84%, var(--oc-input-bg));
+	box-shadow: inset 0 0 0 1px var(--oc-stroke-3), 0 0 0 4px color-mix(in srgb, var(--live-glow) 5%, transparent),
+		0 0 0 5px color-mix(in srgb, var(--live-glow) calc(12% + 32% * var(--live-level)), transparent);
+}
+.oc-live + .oc-composer:focus-within { outline: 1px solid color-mix(in srgb, var(--live-glow) 44%, transparent); }
+.oc-live-head, .oc-live-who, .oc-live-controls, .oc-live-controls button, .oc-live-speed { display: flex; align-items: center; }
+.oc-live-head { gap: 9px; padding: 9px 10px 9px 14px; font-size: 13px; font-weight: 500; }
+.oc-live-who { min-width: 0; gap: 8px; color: inherit; padding: 0; }
+.oc-live-who:disabled { opacity: 1; cursor: default; }
+.oc-live-who span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.oc-live-time { font-variant-numeric: tabular-nums; color: var(--oc-fg-2); }
+.oc-live-controls { margin-left: auto; flex: none; gap: 5px; }
+.oc-live-controls button, .oc-live-speed {
+	justify-content: center; width: var(--live-size); height: var(--live-size); padding: 0;
+	border-radius: 100px; color: var(--oc-fg-2); background: var(--live-button); cursor: pointer;
+}
+.oc-live-controls .oc-live-collapse { background: transparent; }
+.oc-live-controls button:hover:not(:disabled), .oc-live-speed:hover { background: var(--oc-ink-12); color: var(--oc-fg); }
+.oc-live-controls button[aria-pressed='true'] { color: var(--oc-bg-editor); background: var(--oc-fg); }
+.oc-live-controls button[aria-pressed='true']:hover { color: var(--oc-bg-editor); background: var(--oc-fg-2); }
+.oc-live-controls button:focus-visible, .oc-live-speed:focus-within, .oc-live-who:focus-visible { outline: 1px solid var(--oc-focus); outline-offset: 2px; }
+.oc-live-speed { position: relative; gap: 3px; width: calc(var(--live-size) + 18px); font-size: 11px; }
+.oc-live-speed select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.oc-live-speed option { background: var(--oc-popup-bg); color: var(--oc-fg); }
+.oc-live-divider { width: 1px; height: 17px; background: var(--oc-stroke); margin: 0 3px; }
+.oc-live-controls .oc-live-end { width: auto; gap: 4px; padding: 0 11px; color: white; background: #c93939; }
+.oc-live-controls .oc-live-end:hover:not(:disabled) { background: #b52b31; color: white; }
+.oc-live-caption {
+	border-top: 1px solid color-mix(in srgb, var(--oc-stroke) 50%, transparent);
+	height: clamp(70px, min(30vh, 32cqi), 204px); overflow: auto; overscroll-behavior: contain;
+	padding: 15px 20px; font-size: clamp(14px, 2.3cqi, 17px); line-height: 1.55;
+	white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
+	color: color-mix(in srgb, var(--oc-fg) 72%, var(--oc-fg-2));
+}
+.oc-live-caption span { color: var(--oc-fg-3); font-size: 13px; }
+.oc-live.is-collapsed { padding-bottom: 23px; }
+.oc-live.is-collapsed::before, .oc-live.is-collapsed::after { height: 12px; }
+@container stage (max-width: 420px) {
+	.oc-live { --live-size: 26px; border-radius: 13px 13px 0 0; }
+	.oc-live-head { padding: 7px; gap: 5px; font-size: 12px; }
+	.oc-live-who, .oc-live-controls { gap: 3px; }
+	.oc-live-controls .oc-live-end { padding: 0 7px; gap: 2px; }
+	.oc-live-divider { margin: 0; }
+	.oc-live-caption { height: clamp(62px, 19vh, 134px); padding: 11px 12px; }
+	.oc-live + .oc-composer { padding: 10px 8px 8px; }
+}
+@container stage (max-width: 330px) {
+	.oc-live { margin-inline: 2%; }
+	.oc-live-who > svg, .oc-live-divider, .oc-live-speed > svg:last-of-type { display: none; }
+	.oc-live-speed { width: 35px; }
+	.oc-live-controls .oc-live-end { padding: 0 6px; }
+}
+@container stage (max-width: 278px) {
+	.oc-live-head { flex-wrap: wrap; }
+	.oc-live-controls { width: 100%; justify-content: space-between; }
+	.oc-live + .oc-composer .oc-composer-bar, .oc-composer-bar:has(.oc-live-start) { flex-wrap: wrap; }
+}
+@media (max-height: 450px) {
+	.oc-live-caption { height: 58px; padding-block: 6px; }
+	.oc-live + .oc-composer .oc-input { max-height: 22vh; }
+}
 .oc-composer {
 	position: relative; display: flex; flex-direction: column; gap: 6px; padding: 9px 10px 7px;
 	border-radius: 14px; background: var(--oc-input-bg);
