@@ -133,15 +133,17 @@ function mergeChat(prev: Chat | undefined, next: Chat): Chat {
 	});
 	const todos = deepEqual(prev.todos, next.todos) ? prev.todos : next.todos;
 	const queued = deepEqual(prev.queued, next.queued) ? prev.queued : next.queued;
+	const subagents = deepEqual(prev.subagents, next.subagents) ? prev.subagents : next.subagents;
 	const contextUsage = deepEqual(prev.contextUsage, next.contextUsage) ? prev.contextUsage : next.contextUsage;
 	if (
 		same && todos === prev.todos && queued === prev.queued && contextUsage === prev.contextUsage &&
+		subagents === prev.subagents && prev.subagentsLive === next.subagentsLive &&
 		prev.title === next.title && prev.mode === next.mode && prev.modelId === next.modelId && prev.status === next.status &&
 		prev.updatedAt === next.updatedAt
 	) {
 		return prev;
 	}
-	return { ...next, messages: same ? prev.messages : messages, todos, queued, contextUsage };
+	return { ...next, messages: same ? prev.messages : messages, todos, queued, subagents, contextUsage };
 }
 
 function applyCarry(s: State, chatId: string): State {
@@ -236,6 +238,7 @@ function hostReducer(s: State, m: HostMessageExt): State {
 			return { ...s, connectResults: { ...s.connectResults, [m.target]: { ok: m.ok, message: m.message } } };
 		case 'addContext': {
 			const id = s.activeId;
+			if (m.chatId !== undefined && m.chatId !== id) { return s; }
 			if (m.newChat || !id) { return { ...s, carry: [...s.carry, m.item], view: 'chat' }; }
 			const cur = s.contexts[id] ?? [];
 			if (cur.some(c => c.id === m.item.id || (c.uri && c.uri === m.item.uri && c.label === m.item.label))) { return { ...s, view: 'chat' }; }

@@ -33,6 +33,7 @@ export const CLI_HINTS: Readonly<Record<string, CliHint>> = {
 	'gemini-cli': { install: viaNpmOrBrew('@google/gemini-cli', 'gemini-cli', 'Gemini CLI'), installWindows: viaNpm('@google/gemini-cli', 'Gemini CLI'), login: 'Run `gemini` once in a terminal and sign in with Google.', loginCommand: 'gemini' },
 	// OpenCursor installs it itself (chatController runs the Free models page), so there is no command to show
 	opencode: { install: OPENCODE_INSTALL, installWindows: OPENCODE_INSTALL, login: 'The free models need no sign in. To use your own provider, run `opencode auth login` in a terminal.', loginCommand: 'opencode auth login' },
+	pi: { install: 'npm install -g @code-yeongyu/senpi', installWindows: viaNpm('@code-yeongyu/senpi', 'Senpi'), login: 'Open Senpi and use /login to connect a provider, or configure a local model.', loginCommand: 'senpi' },
 };
 
 /** The install command for the system OpenCursor runs on: PowerShell on Windows, sh elsewhere. */

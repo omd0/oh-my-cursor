@@ -324,7 +324,7 @@ function messageToJson(m: StoredChat['chat']['messages'][number]): string {
 
 /** Same format as JSON.stringify of the stored chat; the messages come from the per message cache. */
 export function serializeChat(sc: StoredChat): string {
-	const { messages, ...rest } = { ...sc.chat, status: 'idle' as const };
+	const { messages, ...rest } = { ...sc.chat, status: 'idle' as const, subagentsLive: undefined };
 	const head = JSON.stringify({ ...rest, messages: [] });
 	const body = messages.map(messageToJson).join(',');
 	return `{"chat":${head.slice(0, -2)}${body}]},"transcript":${JSON.stringify(sc.transcript)}${tail(sc)}}`;

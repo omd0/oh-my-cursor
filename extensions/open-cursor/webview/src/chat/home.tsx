@@ -71,7 +71,7 @@ export function buildStarters({ hasFolder, hasModel, recent, onMode, onPick }: {
 	return rows;
 }
 
-const ORDER = ['claude-code', 'codex', 'grok', 'gemini-cli', 'opencode'];
+const ORDER = ['claude-code', 'codex', 'grok', 'gemini-cli', 'opencode', 'pi'];
 
 type Tab = 'subs' | 'local' | 'keys';
 
@@ -157,15 +157,15 @@ export function ConnectBlock({ agents, local, trusted, providers, results, model
 							<ul className="oc-conn-list">
 								{[...agents].sort((a, b) => ORDER.indexOf(a.id) - ORDER.indexOf(b.id)).map((a, i) => {
 									const using = !!a.modelId && modelId.startsWith('cli:' + a.id + '/');
-									// OpenCode runs project code, so it is refused in a folder that is not trusted
-									const restricted = a.id === 'opencode' && trusted === false;
+									// These runtimes can load executable project configuration.
+									const restricted = (a.id === 'opencode' || a.id === 'pi') && trusted === false;
 									const ready = a.installed && a.loggedIn !== false && !restricted;
 									return (
 										<li key={a.id} className={'oc-conn-row' + (ready ? ' is-ready' : '')} style={{ ['--i' as string]: i }}>
 											<Logo id={a.id} fallback="terminal" />
 											<span className="oc-conn-name">{a.label}</span>
-											<span className={'oc-conn-status' + (ready ? ' is-ok' : '')}>{restricted ? 'Needs a trusted folder' : !a.installed ? (a.id === 'opencode' ? 'Free, no account' : 'Not installed') : a.loggedIn === false ? 'Not signed in' : using ? 'In use' : a.id === 'opencode' ? 'Ready, free' : 'Signed in'}</span>
-											{restricted ? <button type="button" className="oc-btn is-sm is-ghost" title="OpenCode does not run in Restricted Mode" onClick={() => post({ type: 'workbench', action: 'trustFolder' })}>Trust</button>
+											<span className={'oc-conn-status' + (ready ? ' is-ok' : '')}>{restricted ? 'Needs a trusted folder' : !a.installed ? (a.id === 'opencode' ? 'Free, no account' : 'Not installed') : a.loggedIn === false ? 'Not signed in' : using ? 'In use' : a.id === 'opencode' ? 'Ready, free' : a.id === 'pi' && a.loggedIn !== true ? 'Detected' : 'Ready'}</span>
+											{restricted ? <button type="button" className="oc-btn is-sm is-ghost" title={`${a.label} does not run in Restricted Mode`} onClick={() => post({ type: 'workbench', action: 'trustFolder' })}>Trust</button>
 												: using ? <Icon name="check" size={13} className="oc-conn-check" />
 												: ready && a.modelId ? <button type="button" className="oc-btn is-sm" onClick={() => onUse(a.modelId!)}>Use</button>
 													: a.installed ? <button type="button" className="oc-btn is-sm" onClick={() => post({ type: 'agentAction', id: a.id, action: 'signIn' })}>Sign in</button>

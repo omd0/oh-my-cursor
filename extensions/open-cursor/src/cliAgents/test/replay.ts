@@ -453,15 +453,16 @@ test('process: abort kills the whole process group', async () => {
 	assert.strictEqual(alive, false, 'process group is gone');
 });
 
-test('permission server <-> broker round trip (real MCP stdio)', async () => {
+test('permission server relays approvals and editor-hosted tools over real MCP stdio', async () => {
 	const server = path.join(process.env.OC_DIST ?? '', 'permissionServer.js');
 	assert.ok(fs.existsSync(server), 'dist/permissionServer.js built by run.mjs');
 	const seen: string[] = [];
+	const schemas = [{ name: 'read_lints', description: 'Read editor problems.', parameters: { type: 'object' } }];
 	const broker = await ApprovalBroker.start(async req => {
 		seen.push(req.toolName);
 		return req.toolName === 'Bash' ? { behavior: 'deny', message: 'no shell' } : { behavior: 'allow', updatedInput: { ...req.input, extra: true } };
-	});
-	const child = cp.spawn(process.execPath, [server], { env: { ...process.env, OC_PERM_SOCKET: broker.socketPath, OC_PERM_TOKEN: broker.token }, stdio: ['pipe', 'pipe', 'inherit'] });
+	}, { schemas, execute: async ({ args }) => ({ text: `Editor diagnostics for ${String(args.path)}: missing import` }) });
+	const child = cp.spawn(process.execPath, [server], { env: { ...process.env, OC_PERM_SOCKET: broker.socketPath, OC_PERM_TOKEN: broker.token, OC_EDITOR_TOOLS: JSON.stringify(schemas) }, stdio: ['pipe', 'pipe', 'inherit'] });
 	const replies = new Map<number, Record<string, unknown>>();
 	const waiters = new Map<number, (r: Record<string, unknown>) => void>();
 	const ls = new LineSplitter(l => {
@@ -479,12 +480,14 @@ test('permission server <-> broker round trip (real MCP stdio)', async () => {
 	const init = await call(1, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } });
 	assert.ok((init.result as Record<string, unknown>).capabilities);
 	const list = (await call(2, 'tools/list', {})).result as { tools: { name: string }[] };
-	assert.strictEqual(list.tools[0].name, 'approve');
+	assert.deepStrictEqual(list.tools.map(t => t.name), ['approve', 'read_lints']);
 	const text = (r: Record<string, unknown>): Record<string, unknown> => JSON.parse(((r.result as { content: { text: string }[] }).content[0].text));
 	const ok = text(await call(3, 'tools/call', { name: 'approve', arguments: { tool_name: 'Edit', input: { file_path: '/x' }, tool_use_id: 't1' } }));
 	assert.deepStrictEqual(ok, { behavior: 'allow', updatedInput: { file_path: '/x', extra: true } });
 	const no = text(await call(4, 'tools/call', { name: 'approve', arguments: { tool_name: 'Bash', input: { command: 'ls' } } }));
 	assert.deepStrictEqual(no, { behavior: 'deny', message: 'no shell' });
+	const diagnostics = await call(5, 'tools/call', { name: 'read_lints', arguments: { path: 'src/main.ts' } });
+	assert.deepStrictEqual(diagnostics.result, { content: [{ type: 'text', text: 'Editor diagnostics for src/main.ts: missing import' }] });
 	assert.deepStrictEqual(seen, ['Edit', 'Bash']);
 	child.kill();
 	broker.close();

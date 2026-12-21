@@ -455,11 +455,17 @@ export async function runAgentLoop(p: LoopParams): Promise<StopReason> {
 	}
 }
 
-async function executeToolCall(p: LoopParams, c: PendingCall, recent: string[], tracking: TurnTracking): Promise<LLMContent> {
+export type ToolExecutionParams = Pick<LoopParams, 'services' | 'chatId' | 'mode' | 'tools' | 'toolCtx' | 'signal'> & {
+	readonly model: Pick<ModelInfo, 'supportsImages'>;
+	readonly hooks: Pick<LoopHooks, 'onToolPart' | 'requestApproval'>;
+	readonly settings: Pick<LoopSettings, 'getPolicy' | 'addSessionAllow'>;
+};
+
+export async function executeToolCall(p: ToolExecutionParams, c: Pick<PendingCall, 'id' | 'name' | 'input'>, recent: string[], tracking: TurnTracking): Promise<Extract<LLMContent, { type: 'tool_result' }>> {
 	const { hooks, signal } = p;
 	const tool = p.tools.byName.get(c.name);
 	const args = asArgs(c.input);
-	const fail = (message: string, title?: string): LLMContent => {
+	const fail = (message: string, title?: string): Extract<LLMContent, { type: 'tool_result' }> => {
 		hooks.onToolPart({ type: 'tool', id: c.id, name: c.name, args: args ?? {}, status: 'error', title: title ?? `${c.name} failed`, output: message });
 		return { type: 'tool_result', toolUseId: c.id, content: message, isError: true };
 	};
@@ -551,12 +557,12 @@ async function executeToolCall(p: LoopParams, c: PendingCall, recent: string[], 
 	return { type: 'tool_result', toolUseId: c.id, content, isError: res.isError || undefined, images };
 }
 
-function toolContext(p: LoopParams): ToolContext {
+function toolContext(p: ToolExecutionParams): ToolContext {
 	return { ...p.toolCtx, services: p.services, chatId: p.chatId, mode: p.mode, signal: p.signal };
 }
 
 /** Lines holding the Debug marker in one file, found with the grep tool (so the loop needs no file system of its own). */
-async function markerHits(p: LoopParams, path: string): Promise<MarkerHit[]> {
+async function markerHits(p: ToolExecutionParams, path: string): Promise<MarkerHit[]> {
 	const grep = p.tools.byName.get('grep');
 	if (!grep) { return []; }
 	try {

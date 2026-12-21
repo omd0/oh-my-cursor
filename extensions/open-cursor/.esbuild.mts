@@ -27,6 +27,13 @@ const host: esbuild.BuildOptions = {
 	logLevel: 'info',
 };
 
+const piCompanion: esbuild.BuildOptions = {
+	...host,
+	entryPoints: [path.join(root, 'src/cliAgents/piExtension.ts')],
+	format: 'esm',
+	outExtension: { '.js': '.mjs' },
+};
+
 const webview: esbuild.BuildOptions = {
 	entryPoints: {
 		chat: path.join(root, 'webview/src/chat/main.tsx'),
@@ -47,8 +54,8 @@ const webview: esbuild.BuildOptions = {
 };
 
 if (watch) {
-	const ctxs = await Promise.all([esbuild.context(host), esbuild.context(webview)]);
+	const ctxs = await Promise.all([host, piCompanion, webview].map(config => esbuild.context(config)));
 	await Promise.all(ctxs.map(c => c.watch()));
 } else {
-	await Promise.all([esbuild.build(host), esbuild.build(webview)]);
+	await Promise.all([host, piCompanion, webview].map(config => esbuild.build(config)));
 }

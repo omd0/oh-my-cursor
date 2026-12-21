@@ -4,13 +4,15 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { ChatMode, ToolPart } from '../shared/protocol';
+import type { ToolSchema } from '../providers/types';
 
-export type CliAgentId = 'claude-code' | 'codex' | 'grok' | 'gemini-cli' | 'opencode';
+export type CliAgentId = 'claude-code' | 'codex' | 'grok' | 'gemini-cli' | 'opencode' | 'pi';
 export type AutoRun = 'ask' | 'allowlist' | 'auto' | 'always';
 export type Approval = 'run' | 'skip' | 'allowAlways';
 
 /** What a runner reports back. Mirrors CliTurnCallbacks but with plain file paths instead of vscode.Uri. */
 export interface TurnHost {
+	readonly subagents?: import('./piTasks').CliSubagentHost;
 	text(delta: string): void;
 	thinking(delta: string): void;
 	toolStart(part: ToolPart): void;
@@ -22,6 +24,15 @@ export interface TurnHost {
 	/** vscode.Uri.file(absPath).toString(), so edit parts line up with pending edits. */
 	uri(absPath: string): string;
 	usage(u: { inputTokens: number; outputTokens: number }): void;
+}
+
+export interface CliToolHost {
+	readonly schemas: readonly ToolSchema[];
+	execute(call: { readonly id: string; readonly name: string; readonly args: Record<string, unknown> }): Promise<{
+		readonly text: string;
+		readonly error?: string;
+		readonly images?: readonly { readonly mediaType: string; readonly data: string }[];
+	}>;
 }
 
 export interface RunOptions {
@@ -48,6 +59,7 @@ export interface RunOptions {
 	rawLog?: (line: string) => void;
 	/** Absolute path of dist/permissionServer.js; undefined when not bundled. */
 	permissionServerPath?: string;
+	hostTools?: CliToolHost;
 }
 
 export interface RunResult {

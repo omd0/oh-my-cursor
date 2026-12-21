@@ -5,7 +5,7 @@
 
 import * as vscode from 'vscode';
 import type { Services } from '../services';
-import { collectText, pickInlineModel } from '../inline/oneshot';
+import { collectText, pickEditorModel } from '../inline/oneshot';
 import { scrub } from '../report/scrub';
 import { isSecretFile } from '../indexing/ignore';
 import { COMMIT_SYSTEM, buildCommitPrompt, cleanCommitMessage, dropSecretSections } from './logic';
@@ -49,7 +49,7 @@ export function registerCommitMessage(ctx: vscode.ExtensionContext, services: Se
 		const api = gitApi();
 		const repo = api && pickRepo(api, arg);
 		if (!repo) { void vscode.window.showWarningMessage('OpenCursor: no git repository found.'); return; }
-		const model = pickInlineModel(services);
+		const model = await pickEditorModel(services, 'inline');
 		if (!model) { void vscode.window.showErrorMessage('OpenCursor: no model available. Add an API key or start a local model.'); return; }
 
 		const ac = new AbortController();

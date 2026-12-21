@@ -1,4 +1,5 @@
 import { DEFAULT_ALLOWLIST, DEFAULT_DENYLIST } from '../approval';
+import { createCliToolHost } from '../cliToolHost';
 import type { TranscriptEntry } from '../history';
 import { describeError, isRetryable, runAgentLoop, type LoopHooks, type LoopParams } from '../loop';
 import type { ChatRequest, ModelInfo, StreamEvent } from '../../providers/types';
@@ -103,6 +104,27 @@ test('terminal approval: unlisted asks, skip is reported, allowlisted does not a
 	const s3 = setup((_r, i) => i === 0 ? [...call('1', 'run_terminal_cmd', { command: 'make deploy' }), { type: 'done', stopReason: 'tool_use' }] : [{ type: 'text', text: 'k' }, { type: 'done', stopReason: 'end_turn' }], [cmd], { decision: 'allowAlways' });
 	await runAgentLoop(s3.params);
 	assert.ok(s3.session.has('make deploy'));
+});
+
+test('CLI-hosted commands honor OpenCursor rejection without executing the command', async () => {
+	let executed = false;
+	const cmd = tool('run_terminal_cmd', false, async () => { executed = true; return { content: 'ran' }; });
+	const s = setup(() => { throw new Error('A hosted tool call must not use the native model loop.'); }, [cmd], { decision: 'skip' });
+	const host = createCliToolHost(s.params);
+	const result = await host.execute({ id: 'cli-shell', name: 'run_terminal_cmd', args: { command: 'npm install example' } });
+	assert.strictEqual(executed, false);
+	assert.strictEqual(s.parts.get('cli-shell')?.status, 'rejected');
+	assert.match(result.error ?? '', /user declined/);
+});
+
+test('CLI-hosted edits remain blocked in Ask even if a write tool is registered', async () => {
+	let executed = false;
+	const edit = tool('write_file', false, async () => { executed = true; return { content: 'wrote' }; });
+	const s = setup(() => { throw new Error('A hosted tool call must not use the native model loop.'); }, [edit]);
+	const host = createCliToolHost({ ...s.params, mode: 'ask' });
+	await host.execute({ id: 'cli-edit', name: 'write_file', args: { path: 'example.ts' } });
+	assert.strictEqual(executed, false);
+	assert.strictEqual(s.parts.get('cli-edit')?.status, 'error');
 });
 
 test('auth error surfaces openSettings; rate limit retries then succeeds', async () => {

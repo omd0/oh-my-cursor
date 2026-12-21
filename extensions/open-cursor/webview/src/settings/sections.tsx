@@ -2,11 +2,12 @@
  *  OpenCursor. MIT License.
  *--------------------------------------------------------------------------------------------*/
 
-import { useMemo, useState, type ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import { Icon } from '../common/icons';
 import type {
-	ConfigKey, ConfigValues, CustomModel, ModelRow, ProviderKey, ProviderRow, SettingsState,
+	ConfigKey, ConfigValues, CustomModel, ProviderKey, ProviderRow, SettingsState,
 } from '../../../src/settings/protocol';
+import { cliModelId, isEditorCliAgent } from '../../../src/shared/cliModels';
 import { Button, Empty, Group, ListEditor, NumberField, Page, Row, Segmented, Select, StatusDot, TextArea, TextField, Toggle } from './controls';
 
 export type VerifyMap = Record<string, { status: 'running' | 'ok' | 'error'; message?: string } | undefined>;
@@ -188,39 +189,68 @@ function AddCustomModel({ state, set }: { readonly state: SettingsState; readonl
 	);
 }
 
+function cliModelRows(state: SettingsState) {
+	const hidden = new Set(state.config['models.hiddenCli']);
+	return state.config['cli.enabled'] ? state.cli.filter(a => a.installed).flatMap(a => a.models.map(m => {
+		const id = cliModelId(a.id, m.id);
+		return {
+			id, label: `${a.label}: ${m.label}`, group: a.label, enabled: !hidden.has(id),
+			ready: a.loggedIn !== false, editor: isEditorCliAgent(a.id),
+		};
+	})) : [];
+}
+
+function cliPickerOptions(rows: ReturnType<typeof cliModelRows>, editorOnly = false) {
+	return rows.filter(m => m.enabled && m.ready && (!editorOnly || m.editor)).map(m => ({
+		value: m.id, label: m.label, group: 'Agent CLIs',
+	}));
+}
+
+interface AvailableModel {
+	readonly id: string;
+	readonly label: string;
+	readonly group: string;
+	readonly enabled: boolean;
+	readonly detail: string;
+	readonly custom?: boolean;
+}
+
 export function Models({ state, verify, set, send }: SectionProps): ReactElement {
 	const c = state.config;
 	const [filter, setFilter] = useState('');
 	const enabledModels = state.models.filter(m => m.enabled);
-	const options = useMemo(() => [
-		{ value: '', label: 'Automatic', group: '' },
-		...enabledModels.map(m => ({ value: m.id, label: m.label, group: providerName(state, m.provider) })),
-	], [enabledModels, state]);
-	const tabOptions = useMemo(() => [
-		{ value: '', label: 'Automatic', group: '' },
+	const automatic = { value: '', label: 'Automatic' };
+	const providerOptions = enabledModels.map(m => ({ value: m.id, label: m.label, group: providerName(state, m.provider) }));
+	const cli = cliModelRows(state);
+	const cliOptions = cliPickerOptions(cli);
+	const cliEditorOptions = cliPickerOptions(cli, true);
+	const tabOptions = [
+		automatic,
 		...enabledModels.filter(m => m.supportsFim).map(m => ({ value: m.id, label: m.label + ' (FIM)', group: providerName(state, m.provider) })),
+		...cliEditorOptions,
 		...enabledModels.filter(m => !m.supportsFim).map(m => ({ value: m.id, label: m.label, group: providerName(state, m.provider) })),
-	], [enabledModels, state]);
+	];
 	const providers = PROVIDER_ORDER.map(id => state.providers.find(p => p.id === id)).filter((p): p is ProviderRow => !!p);
 
-	const grouped = useMemo(() => {
-		const q = filter.trim().toLowerCase();
-		const map = new Map<string, ModelRow[]>();
-		for (const m of state.models) {
-			if (q && !(m.label.toLowerCase().includes(q) || m.id.toLowerCase().includes(q))) { continue; }
-			const list = map.get(m.provider) ?? [];
-			list.push(m);
-			map.set(m.provider, list);
-		}
-		return [...map.entries()];
-	}, [state.models, filter]);
+	const q = filter.trim().toLowerCase();
+	const available: AvailableModel[] = [
+		...cli.map(m => ({ ...m, detail: m.ready ? 'Agent CLI' : 'Sign in under Subscriptions' })),
+		...state.models.map(m => ({ ...m, group: providerName(state, m.provider), detail: `${m.contextWindow >= 1000 ? Math.round(m.contextWindow / 1000) + 'k' : m.contextWindow} context` })),
+	];
+	const grouped = new Map<string, AvailableModel[]>();
+	for (const m of available) {
+		if (q && !m.label.toLowerCase().includes(q) && !m.id.toLowerCase().includes(q)) { continue; }
+		const list = grouped.get(m.group) ?? [];
+		list.push(m);
+		grouped.set(m.group, list);
+	}
 
 	return (
 		<Page title="Models" lead="Bring your own keys, local servers, or the agent CLIs you already pay for. Keys live in your system keychain and never leave this machine except to call the provider.">
 			<Group title="Defaults">
-				<Row label="Chat and agent" desc="Used for new chats."><Select label="Default chat model" width={260} value={c['models.default']} onChange={v => set('models.default', v)} options={options} /></Row>
-				<Row label={'Inline edit (' + MOD + 'K)'} desc="Pick a fast model."><Select label="Inline edit model" width={260} value={c['models.inline']} onChange={v => set('models.inline', v)} options={options} /></Row>
-				<Row label="Tab completion" desc="Fill-in-the-middle models work best."><Select label="Tab model" width={260} value={c['models.tab']} onChange={v => set('models.tab', v)} options={tabOptions} /></Row>
+				<Row label="Chat and agent" desc="Used for new chats."><Select label="Default chat model" width={260} value={c['models.default']} onChange={v => set('models.default', v)} options={[automatic, ...cliOptions, ...providerOptions]} /></Row>
+				<Row label={'Inline edit (' + MOD + 'K)'} desc="Pick a fast model."><Select label="Inline edit model" width={260} value={c['models.inline']} onChange={v => set('models.inline', v)} options={[automatic, ...cliEditorOptions, ...providerOptions]} /></Row>
+				<Row label="Tab completion" desc="Fill-in-the-middle models are fastest. Agent CLIs use text prompts."><Select label="Tab model" width={260} value={c['models.tab']} onChange={v => set('models.tab', v)} options={tabOptions} /></Row>
 			</Group>
 
 			<Group title="Providers" hint="Add a key to unlock that provider's models.">
@@ -250,21 +280,21 @@ export function Models({ state, verify, set, send }: SectionProps): ReactElement
 
 			<Group
 				title="Available models"
-				hint="Turn off the ones you do not want in the picker."
+				hint="Turn off models to hide them from pickers. Hiding an agent CLI model also clears defaults that use it."
 				actions={<Button small onClick={() => send({ type: 'refreshModels' })}><Icon name="refresh" size={12} /> Refresh</Button>}
 			>
 				<div className="st-row st-search-row">
 					<div className="st-search"><Icon name="search" size={13} /><input value={filter} onChange={e => setFilter(e.target.value)} placeholder="Filter models" aria-label="Filter models" spellCheck={false} /></div>
 				</div>
-				{grouped.length === 0 ? <Empty>{state.models.length ? 'No models match.' : 'No models yet. Add a key or start a local server, then refresh.'}</Empty> : null}
-				{grouped.map(([prov, list]) => (
-					<div key={prov} className="st-model-group">
-						<div className="st-model-group-label">{providerName(state, prov)}</div>
+				{grouped.size === 0 ? <Empty>{available.length ? 'No models match.' : 'No models yet. Connect a provider or agent CLI, then refresh.'}</Empty> : null}
+				{[...grouped].map(([group, list]) => (
+					<div key={group} className="st-model-group">
+						<div className="st-model-group-label">{group}</div>
 						{list.map(m => (
 							<div key={m.id} className="st-row is-compact">
 								<div className="st-row-text">
 									<div className="st-row-label">{m.label}{m.custom ? <span className="st-pill">custom</span> : null}</div>
-									<div className="st-row-desc"><code>{m.id}</code> · {m.contextWindow >= 1000 ? Math.round(m.contextWindow / 1000) + 'k' : m.contextWindow} context</div>
+									<div className="st-row-desc"><code>{m.id}</code> · {m.detail}</div>
 								</div>
 								<div className="st-row-control"><Toggle label={'Show ' + m.label} checked={m.enabled} onChange={v => send({ type: 'setModelEnabled', id: m.id, enabled: v })} /></div>
 							</div>
@@ -332,6 +362,7 @@ export function TabSection({ state, set }: SectionProps): ReactElement {
 					<Select label="Tab model" width={260} value={c['models.tab']} onChange={v => set('models.tab', v)} options={[
 						{ value: '', label: 'Automatic', group: '' },
 						...fim.map(m => ({ value: m.id, label: m.label, group: 'Fill-in-the-middle' })),
+						...cliPickerOptions(cliModelRows(state), true),
 						...rest.map(m => ({ value: m.id, label: m.label, group: 'Other models' })),
 					]} />
 				</Row>
@@ -450,26 +481,47 @@ export function Mcp({ state, send }: SectionProps): ReactElement {
 export function Indexing({ state, set, send }: SectionProps): ReactElement {
 	const i = state.index;
 	const c = state.config;
+	const graph = c['index.backend'] === 'gortex';
 	const label = { disabled: 'Off', idle: 'Idle', indexing: 'Indexing', ready: 'Ready', error: 'Error' }[i.state];
 	return (
-		<Page title="Indexing" lead="A semantic index of the workspace for codebase search. Without an embedding model it falls back to keyword search.">
+		<Page title="Indexing" lead="Choose how OpenCursor searches your codebase. Keyword search remains available without an index.">
 			<Group>
-				<Row label="Index this workspace" desc="Chunks are embedded with the model below and stored locally.">
+				<Row label="Index backend" desc={graph ? 'Search symbols through the local Gortex daemon. No MCP server or embedding model required.' : 'OpenCursor embeds code and stores the index locally.'}>
+					<Select label="Index backend" value={c['index.backend']} onChange={v => set('index.backend', v === 'gortex' ? 'gortex' : 'builtin')} options={[{ value: 'builtin', label: 'Built-in embeddings' }, { value: 'gortex', label: 'Gortex' }]} />
+				</Row>
+				<Row label={graph ? 'Use Gortex for this workspace' : 'Index this workspace'} desc={graph ? 'Gortex manages tracking and updates. Turning this off only disconnects OpenCursor.' : 'Use the embedding model below for semantic search.'}>
 					<Toggle label="Enable indexing" checked={c['index.enabled']} onChange={v => set('index.enabled', v)} />
 				</Row>
-				<Row label="Embedding model" desc={<><code>auto</code> picks one from your keys and local servers. Or write <code>provider/model</code>, such as <code>custom/&lt;model&gt;</code> for the server under Models &gt; Custom.</>}>
+				{!graph && <Row label="Embedding model" desc={<><code>auto</code> picks one from your keys and local servers. Or write <code>provider/model</code>, such as <code>custom/&lt;model&gt;</code> for the server under Models &gt; Custom.</>}>
 					<TextField label="Embedding model" mono width={260} value={c['index.embeddingModel']} onCommit={v => set('index.embeddingModel', v.trim() || 'auto')} placeholder="auto" list="oc-embed-models" />
 					<datalist id="oc-embed-models">
 						<option value="auto" /><option value="openai/text-embedding-3-small" /><option value="openai/text-embedding-3-large" />
 						<option value="google/gemini-embedding-001" /><option value="ollama/nomic-embed-text" />
 						<option value="lmstudio/text-embedding-nomic-embed-text-v1.5" /><option value="custom/" />
 					</datalist>
+				</Row>}
+			</Group>
+			<Group title="Gortex">
+				<Row label="Installation and setup" desc="Install Gortex, connect OpenCursor or manage the local daemon.">
+					<Button onClick={() => send({ type: 'gortexSetup' })}>Set up Gortex…</Button>
+				</Row>
+				<Row label="Configured embedding model" desc={<code title="Global Gortex configuration; environment and repository overrides may apply.">{state.gortexModel}</code>}>
+					<Button onClick={() => send({ type: 'gortexEmbeddings' })}>Manage models…</Button>
+				</Row>
+				<Row label="Repository tracking" desc="Review projects and ignore rules before indexing.">
+					<Button onClick={() => send({ type: 'gortexTracking' })}>Manage…</Button>
+					<Button onClick={() => send({ type: 'gortexSmartTrack' })}>Smart Track…</Button>
+				</Row>
+				<Row label="Code graph" desc="Explore symbols and dependencies in Gortex Web.">
+					<Button onClick={() => send({ type: 'gortexGraph' })}>Open graph in browser</Button>
 				</Row>
 			</Group>
 			<Group title="Status" actions={
 				<>
-					<Button small disabled={!c['index.enabled'] || i.state === 'indexing'} onClick={() => send({ type: 'indexRebuild' })}><Icon name="refresh" size={12} /> Rebuild</Button>
-					<Button small danger disabled={i.files === 0 && i.state !== 'error'} onClick={() => send({ type: 'indexClear' })}>Clear</Button>
+					<Button small disabled={!c['index.enabled'] || i.state === 'indexing'} onClick={() => send({ type: 'indexRebuild' })}><Icon name="refresh" size={12} /> {graph ? 'Refresh status' : 'Rebuild'}</Button>
+					{graph
+						? <Button small danger disabled={i.state === 'indexing'} onClick={() => send({ type: 'gortexDeleteIndex' })}>Delete Index…</Button>
+						: <Button small danger disabled={i.files === 0 && i.state !== 'error'} onClick={() => send({ type: 'indexClear' })}>Clear</Button>}
 				</>
 			}>
 				<div className="st-row is-stacked">
@@ -478,7 +530,7 @@ export function Indexing({ state, set, send }: SectionProps): ReactElement {
 						<span className="st-row-label">{label}</span>
 						<span className="st-spacer" />
 						<span className="st-stat"><b>{i.files.toLocaleString()}</b> files</span>
-						<span className="st-stat"><b>{i.chunks.toLocaleString()}</b> chunks</span>
+						{!graph && <span className="st-stat"><b>{i.chunks.toLocaleString()}</b> chunks</span>}
 					</div>
 					{i.state === 'indexing' ? (
 						<div className="st-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round((i.progress ?? 0) * 100)}>

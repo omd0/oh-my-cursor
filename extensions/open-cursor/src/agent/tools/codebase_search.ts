@@ -11,11 +11,11 @@ export const codebaseSearch: ToolDef<Args> = {
 	readOnly: true,
 	schema: {
 		name: 'codebase_search',
-		description: 'Semantic search over the codebase: describe what you are looking for in natural language ("where is the retry logic for failed uploads"). Returns the most relevant code chunks. Use grep for exact strings.',
+		description: 'Search the workspace index for symbol definitions or relevant code. Prefer a symbol name when known (Gortex searches the local symbol graph); otherwise describe the concept. Falls back to keyword search. Use grep for literal text.',
 		parameters: {
 			type: 'object',
 			properties: {
-				query: { type: 'string', description: 'A complete question or description, not a single keyword.' },
+				query: { type: 'string', description: 'A symbol name such as retryUpload, or a description such as retry logic for failed uploads.' },
 				target_directories: { type: 'array', items: { type: 'string' }, description: 'Optional directories to restrict the search to.' },
 			},
 			required: ['query'],

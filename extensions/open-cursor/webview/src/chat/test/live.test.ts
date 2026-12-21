@@ -39,4 +39,15 @@ test('partial arguments never throw', () => {
 	assert.strictEqual(toolActivity(tool('codebase_search', {}, { args: undefined })), 'Searching the codebase');
 });
 
+test('a delayed Live transcript only attaches to its original chat and never carries to a new draft', async () => {
+	Object.assign(globalThis, { acquireVsCodeApi: () => ({ getState: () => undefined, postMessage() {}, setState() {} }) });
+	const { initialState, reducer } = await import('../store');
+	const item = { id: 'live', kind: 'selection', label: 'Transcript', content: 'private' } as const;
+	for (const activeId of ['original', 'other', undefined]) {
+		const next = reducer({ ...initialState(), activeId }, { kind: 'host', m: { type: 'addContext', chatId: 'original', item } });
+		assert.deepStrictEqual(next.contexts, activeId === 'original' ? { original: [item] } : {});
+		assert.deepStrictEqual(next.carry, []);
+	}
+});
+
 void done('live activity');

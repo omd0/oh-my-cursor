@@ -10,11 +10,12 @@ import * as path from 'path';
 import type { CliAgentInfo } from '../services';
 import type { CliAgentId } from './types';
 import { fallbackOpenCodeModels, listOpenCodeModels } from './opencodeSetup';
+import { listPiModels } from './pi';
 import { COMMON_BIN_DIRS, defaultShell, executableNames, exists, parseJson, rec, runQuick, withPath } from './util';
 
-export const BINARY_NAME: Record<CliAgentId, string> = { 'claude-code': 'claude', codex: 'codex', grok: 'grok', 'gemini-cli': 'gemini', opencode: 'opencode' };
-export const AGENT_LABEL: Record<CliAgentId, string> = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', 'gemini-cli': 'Gemini CLI', opencode: 'OpenCode' };
-export const AGENT_IDS: CliAgentId[] = ['claude-code', 'codex', 'grok', 'gemini-cli', 'opencode'];
+export const BINARY_NAME: Record<CliAgentId, string> = { 'claude-code': 'claude', codex: 'codex', grok: 'grok', 'gemini-cli': 'gemini', opencode: 'opencode', pi: 'senpi' };
+export const AGENT_LABEL: Record<CliAgentId, string> = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', 'gemini-cli': 'Gemini CLI', opencode: 'OpenCode', pi: 'Pi (Senpi)' };
+export const AGENT_IDS: CliAgentId[] = ['claude-code', 'codex', 'grok', 'gemini-cli', 'opencode', 'pi'];
 
 export interface DetectConfig {
 	readonly enabled: boolean;
@@ -191,6 +192,8 @@ async function checkLogin(id: CliAgentId, binary: string, env: NodeJS.ProcessEnv
 		case 'opencode':
 			// The free Zen models need no account.
 			return true;
+		case 'pi':
+			return undefined;
 	}
 }
 
@@ -280,6 +283,8 @@ export function modelsFor(id: CliAgentId): { id: string; label: string }[] {
 			];
 		case 'opencode':
 			return fallbackOpenCodeModels();
+		case 'pi':
+			return [{ id: 'default', label: 'Default' }];
 	}
 }
 
@@ -303,6 +308,10 @@ export async function detectAgent(id: CliAgentId, cfg: DetectConfig): Promise<Cl
 		const ver = (await runQuick(binary, ['--version'], { env, timeoutMs: 6000 })) ?? (await runQuick(binary, ['--version'], { env, timeoutMs: 20_000 }));
 		const version = ver ? parseVersion(ver.stdout + ' ' + ver.stderr) : undefined;
 		return { ...base, models: await listOpenCodeModels(binary, version, env), binaryPath: binary, version, loggedIn: true };
+	}
+	if (id === 'pi') {
+		const [version, models] = await Promise.all([runQuick(binary, ['--version'], { env, timeoutMs: 6000 }), listPiModels(binary, env)]);
+		return { ...base, binaryPath: binary, version: version ? parseVersion(version.stdout + ' ' + version.stderr) : undefined, models: [...base.models, ...models], loggedIn: models.length ? true : undefined };
 	}
 	const [ver, loggedIn] = await Promise.all([runQuick(binary, ['--version'], { env, timeoutMs: 6000 }), checkLogin(id, binary, env)]);
 	return { ...base, binaryPath: binary, version: ver ? parseVersion(ver.stdout + ' ' + ver.stderr) : undefined, loggedIn };

@@ -15,6 +15,7 @@ import { onHostMessage, post, saveUiState } from './host';
 import { CodeActions } from './markdown';
 import { AssistantBlock, UserBubble } from './messages';
 import { QueueTray, ReviewBar, TodoTray } from './trays';
+import { SubagentsTray } from './subagents';
 import { NoticeCard } from './notice';
 import { initialState, lastAssistant, reducer, type State } from './store';
 import { retryTarget } from './util';
@@ -450,6 +451,7 @@ export function App(): ReactElement {
 					<div className="oc-dock" ref={dockRef}>
 						{state.notice ? <NoticeCard n={state.notice} onDone={() => dispatch({ kind: 'noticeDone' })} /> : null}
 						{chat.todos.length > 0 ? <TodoTray todos={chat.todos} /> : null}
+						{chat.subagents?.length ? <SubagentsTray key={chat.id} chatId={chat.id} tasks={chat.subagents} live={chat.subagentsLive === true} canSteer={state.settings.autoRun === 'always'} /> : null}
 						{chat.queued.length > 0 ? <QueueTray chat={chat} /> : null}
 						{reviewFiles.length > 0 ? <ReviewBar files={reviewFiles} chatId={chat.id} /> : null}
 						<Composer

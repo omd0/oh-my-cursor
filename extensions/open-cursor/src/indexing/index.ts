@@ -13,6 +13,7 @@ import { isSecretFile, makeNestedIgnore } from './ignore';
 import { VectorStore } from './vectorStore';
 import { resolveEmbedder, type Embedder } from './embed';
 import { keywordSearch } from './ripgrep';
+import { gortexRepos, gortexSearch } from './gortex';
 
 type Status = ReturnType<ICodebaseIndex['getStatus']>;
 type SearchResult = Awaited<ReturnType<ICodebaseIndex['search']>>[number];
@@ -52,7 +53,46 @@ export function createCodebaseIndex(ctx: vscode.ExtensionContext, registry: IPro
 	let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
 	const cfg = () => vscode.workspace.getConfiguration('openCursor.index');
-	const enabled = () => cfg().get<boolean>('enabled', true);
+	const indexing = () => cfg().get<boolean>('enabled', true);
+	const graph = () => cfg().get<string>('backend', 'builtin') === 'gortex';
+	const enabled = () => indexing() && !graph();
+	const roots = () => (vscode.workspace.workspaceFolders ?? []).filter(f => f.uri.scheme === 'file').map(f => f.uri.fsPath);
+	let graphStatus: Status = { state: 'idle', files: 0, chunks: 0 };
+	let graphSession = new AbortController();
+	let catalog: ReturnType<typeof gortexRepos> | undefined;
+	let checked = 0;
+
+	function graphError(reason: unknown): void {
+		graphStatus = { state: 'error', files: 0, chunks: 0, error: `Gortex: ${reason instanceof Error ? reason.message : String(reason)}. Using keyword search. Check the local daemon and refresh.` };
+		fire();
+	}
+
+	function repositories() {
+		if (catalog && Date.now() - checked < 30000) { return catalog; }
+		const folders = roots();
+		const signal = graphSession.signal;
+		checked = Date.now();
+		catalog = gortexRepos(folders, signal).then(repos => {
+			if (signal.aborted) { return []; }
+			const files = repos.reduce((n, r) => n + r.files, 0);
+			const nodes = repos.reduce((n, r) => n + r.nodes, 0);
+			const note = !folders.length ? 'Open a local folder to use Gortex.' : !repos.length ? 'No loaded Gortex index for this workspace. Using keyword search.' : `${repos.length} tracked ${repos.length === 1 ? 'repository' : 'repositories'} · ${nodes.toLocaleString()} graph nodes${repos.some(r => r.degraded) ? ' · Partial index' : ''}`;
+			graphStatus = { state: repos.length ? 'ready' : 'idle', files, chunks: 0, note };
+			fire();
+			return repos;
+		}).catch((reason: unknown) => {
+			if (!signal.aborted) { graphError(reason); }
+			return [];
+		});
+		return catalog;
+	}
+
+	function resetGraph(): void {
+		graphSession.abort();
+		graphSession = new AbortController();
+		catalog = undefined;
+		graphStatus = { state: 'idle', files: 0, chunks: 0, note: 'Checking the local Gortex daemon…' };
+	}
 	const fire = () => onDidChange.fire();
 
 	// Cached between saves; dropped when an ignore file or the folder set changes.
@@ -125,7 +165,7 @@ export function createCodebaseIndex(ctx: vscode.ExtensionContext, registry: IPro
 
 	async function indexFiles(files: string[], signal: AbortSignal, onProgress?: (done: number, total: number) => void): Promise<void> {
 		const emb = embedder;
-		if (!emb || (!vscode.workspace.isTrusted && emb.remote)) { return; }
+		if (!enabled() || !emb || (!vscode.workspace.isTrusted && emb.remote)) { return; }
 		const keyOf = (p: string) => vscode.Uri.file(p).toString();
 		const todo: { fsPath: string; key: string; sig: string }[] = [];
 		for (const p of files) {
@@ -156,6 +196,7 @@ export function createCodebaseIndex(ctx: vscode.ExtensionContext, registry: IPro
 		};
 
 		const dispatch = async (jobs: Job[]) => {
+			if (!enabled() || signal.aborted) { return; }
 			const vecs = await emb.embed(jobs.map(j => j.text), 'doc', signal);
 			if (vecs.length !== jobs.length) { throw new Error('Embedding backend returned a wrong number of vectors'); }
 			jobs.forEach((j, i) => {
@@ -234,6 +275,7 @@ export function createCodebaseIndex(ctx: vscode.ExtensionContext, registry: IPro
 		if (!embedderResolved || refresh) {
 			const setting = cfg().get<string>('embeddingModel', 'auto');
 			const r = await resolveEmbedder(ctx, setting);
+			if (!enabled()) { return undefined; }
 			embedder = r.embedder;
 			problem = r.embedder ? undefined : { text: r.problem, isError: r.isError };
 			if (embedder?.remote && vscode.workspace.isTrusted && !(await cloudConsent(embedder.remote, setting, askAgain))) {
@@ -272,7 +314,9 @@ export function createCodebaseIndex(ctx: vscode.ExtensionContext, registry: IPro
 		running = (async () => {
 			try {
 				await ensureLoaded();
+				if (ac.signal.aborted) { return; }
 				const emb = await getEmbedder();
+				if (ac.signal.aborted) { return; }
 				if (!emb) {
 					const why = whyNoEmbedder();
 					state = why?.isError ? 'error' : 'idle';
@@ -371,11 +415,33 @@ export function createCodebaseIndex(ctx: vscode.ExtensionContext, registry: IPro
 	}
 
 	async function search(query: string, opts: { limit: number; includeGlob?: string; signal: AbortSignal }): Promise<SearchResult[]> {
-		await ensureLoaded();
+		if (enabled()) { await ensureLoaded(); }
 		const emb = enabled() ? await getEmbedder() : undefined;
 		if (emb && !running && state !== 'ready' && state !== 'indexing') { void scan(); }
 		const cache = new Map<string, string[] | undefined>();
 		const out: SearchResult[] = [];
+		if (graph() && indexing()) {
+			const signal = AbortSignal.any([opts.signal, graphSession.signal]);
+			try {
+				const repos = await repositories();
+				if (signal.aborted) { return []; }
+				if (repos.length) {
+					const ignores = await loadIgnores();
+					const hits = await gortexSearch(repos, query, { ...opts, signal, roots: roots(), accepted: file => acceptable(file, ignores) });
+					for (const hit of hits) {
+						if (signal.aborted) { return []; }
+						if (!await readIndexable(hit.file)) { continue; }
+						const result = await toResult(cache, hit.file, Math.max(0, hit.line - 4), hit.line + 14, 1 / (1 + out.length));
+						if (result && hit.line <= result.endLine) { out.push(result); }
+					}
+					if (out.length) { return out; }
+				}
+			} catch (reason) {
+				if (signal.aborted) { return []; }
+				catalog = undefined;
+				graphError(reason);
+			}
+		}
 		if (emb && store.chunkCount > 0 && store.embedder === emb.id) {
 			try {
 				const [qv] = await emb.embed([query], 'query', opts.signal);
@@ -397,8 +463,11 @@ export function createCodebaseIndex(ctx: vscode.ExtensionContext, registry: IPro
 				console.error('[open-cursor] semantic search failed, using keyword search', e);
 			}
 		}
+		if (opts.signal.aborted) { return []; }
 		const hits = await keywordSearch(query, vscode.workspace.workspaceFolders ?? [], opts);
+		const ignores = graph() && hits.length ? await loadIgnores() : undefined;
 		for (const h of hits) {
+			if (ignores && !acceptable(h.file, ignores)) { continue; }
 			const r = await toResult(cache, h.file, h.startLine, h.endLine, h.score);
 			if (r) { out.push(r); }
 		}
@@ -406,12 +475,15 @@ export function createCodebaseIndex(ctx: vscode.ExtensionContext, registry: IPro
 	}
 
 	function getStatus(): Status {
-		if (!enabled()) { return { state: 'disabled', files: 0, chunks: 0 }; }
+		if (!indexing()) { return { state: 'disabled', files: 0, chunks: 0 }; }
+		if (graph()) { return graphStatus; }
 		return { state, files: store.fileCount, chunks: store.chunkCount, ...(progress !== undefined ? { progress } : {}), ...(error ? { error } : note ? { note } : {}) };
 	}
 
 	async function clear(): Promise<void> {
+		if (graph()) { return; }
 		await stopScan();
+		if (graph()) { return; }
 		store.clear();
 		store.embedder = '';
 		state = enabled() ? 'idle' : 'disabled';
@@ -423,7 +495,13 @@ export function createCodebaseIndex(ctx: vscode.ExtensionContext, registry: IPro
 	}
 
 	async function rebuild(): Promise<void> {
+		if (graph()) {
+			resetGraph(); fire();
+			if (indexing()) { await repositories(); }
+			return;
+		}
 		await clear();
+		if (!enabled()) { return; }
 		await getEmbedder(true, true);
 		await scan();
 	}
@@ -431,11 +509,18 @@ export function createCodebaseIndex(ctx: vscode.ExtensionContext, registry: IPro
 	const watcher = vscode.workspace.createFileSystemWatcher('**/*');
 	watcher.onDidChange(markDirty);
 	watcher.onDidCreate(markDirty);
-	watcher.onDidDelete(uri => { if (IGNORE_FILE_RE.test(uri.fsPath)) { ignoresCache = undefined; } store.delete(uri.toString()); saveSoon(); fire(); });
+	watcher.onDidDelete(uri => { if (IGNORE_FILE_RE.test(uri.fsPath)) { ignoresCache = undefined; } if (graph()) { return; } store.delete(uri.toString()); saveSoon(); fire(); });
 
 	let reconfigTimer: ReturnType<typeof setTimeout> | undefined;
 	const reconfigure = () => {
 		clearTimeout(reconfigTimer);
+		resetGraph();
+		if (!enabled()) {
+			abort?.abort(); dirty.clear(); clearTimeout(dirtyTimer);
+			fire();
+			if (indexing()) { void repositories(); }
+			return;
+		}
 		reconfigTimer = setTimeout(async () => {
 			if (disposed) { return; }
 			await stopScan();
@@ -448,6 +533,7 @@ export function createCodebaseIndex(ctx: vscode.ExtensionContext, registry: IPro
 
 	const startup = setTimeout(() => { if (enabled() && !disposed) { void scan(); } }, 5000);
 	if (!enabled()) { state = 'disabled'; }
+	if (graph() && indexing()) { void repositories(); }
 
 	ctx.subscriptions.push(
 		onDidChange,
@@ -467,6 +553,7 @@ export function createCodebaseIndex(ctx: vscode.ExtensionContext, registry: IPro
 		{
 			dispose() {
 				disposed = true;
+				graphSession.abort();
 				clearTimeout(startup); clearTimeout(saveTimer); clearTimeout(dirtyTimer); clearTimeout(reconfigTimer);
 				abort?.abort();
 				if (dir && store.chunkCount) { void store.save(dir).catch(() => undefined); }

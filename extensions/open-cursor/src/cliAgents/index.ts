@@ -16,6 +16,7 @@ import { AGENT_IDS, cliEnv, detectAll, resetLoginShellCache, type DetectConfig }
 import { runGemini } from './gemini';
 import { runGrok } from './grok';
 import { runOpenCode } from './opencode';
+import { runPi } from './pi';
 import { installOpenCodeCli, resetOpenCodeModelCache } from './opencodeSetup';
 import { cliHint, installCommand } from '../shared/cliHints';
 import type { CliAgentId, RunOptions, RunResult, TurnHost } from './types';
@@ -30,8 +31,8 @@ function readConfig(): DetectConfig & { extraArgs: Record<CliAgentId, string[]>;
 	const list = (key: string): string[] => (c.get<unknown[]>(key) ?? []).filter((x): x is string => typeof x === 'string');
 	return {
 		enabled: c.get<boolean>('cli.enabled') ?? true,
-		paths: { 'claude-code': paths['claude-code'] ?? paths.claude, codex: paths.codex, grok: paths.grok, 'gemini-cli': paths['gemini-cli'] ?? paths.gemini, opencode: paths.opencode },
-		extraArgs: { 'claude-code': list('cli.claudeCode.extraArgs'), codex: list('cli.codex.extraArgs'), grok: list('cli.grok.extraArgs'), 'gemini-cli': list('cli.gemini.extraArgs'), opencode: list('cli.opencode.extraArgs') },
+		paths: { 'claude-code': paths['claude-code'] ?? paths.claude, codex: paths.codex, grok: paths.grok, 'gemini-cli': paths['gemini-cli'] ?? paths.gemini, opencode: paths.opencode, pi: paths.pi },
+		extraArgs: { 'claude-code': list('cli.claudeCode.extraArgs'), codex: list('cli.codex.extraArgs'), grok: list('cli.grok.extraArgs'), 'gemini-cli': list('cli.gemini.extraArgs'), opencode: list('cli.opencode.extraArgs'), pi: [] },
 		allowlist: list('agent.commandAllowlist'),
 		...(Array.isArray(c.get('agent.commandDenylist')) ? { denylist: list('agent.commandDenylist') } : {}),
 	};
@@ -39,6 +40,7 @@ function readConfig(): DetectConfig & { extraArgs: Record<CliAgentId, string[]>;
 
 function adaptHost(cb: CliTurnCallbacks): TurnHost {
 	return {
+		subagents: cb.subagents,
 		text: d => cb.onText(d),
 		thinking: d => cb.onThinking(d),
 		toolStart: p => cb.onToolStart(p),
@@ -80,7 +82,7 @@ export function createCliAgents(ctx: vscode.ExtensionContext): ICliAgents {
 	let inflight: Promise<CliAgentInfo[]> | undefined;
 
 	const same = (a: CliAgentInfo[], b: CliAgentInfo[]): boolean =>
-		a.length === b.length && a.every((x, i) => x.binaryPath === b[i].binaryPath && x.version === b[i].version && x.loggedIn === b[i].loggedIn && x.models.length === b[i].models.length);
+		a.length === b.length && a.every((x, i) => x.binaryPath === b[i].binaryPath && x.version === b[i].version && x.loggedIn === b[i].loggedIn && x.models.length === b[i].models.length && x.models.every((m, j) => m.id === b[i].models[j].id && m.label === b[i].models[j].label && m.free === b[i].models[j].free));
 
 	const run = (): Promise<CliAgentInfo[]> => {
 		inflight ??= detectAll(readConfig())
@@ -186,6 +188,7 @@ export function createCliAgents(ctx: vscode.ExtensionContext): ICliAgents {
 				signal: opts.signal,
 				host: adaptHost(opts.callbacks),
 				permissionServerPath: path.join(ctx.extensionPath, 'dist', 'permissionServer.js'),
+				hostTools: opts.hostTools,
 			};
 			try {
 				switch (opts.agent) {
@@ -199,6 +202,10 @@ export function createCliAgents(ctx: vscode.ExtensionContext): ICliAgents {
 						return await runGemini(runOpts);
 					case 'opencode':
 						return await runOpenCode(runOpts);
+					case 'pi':
+						return opts.hostTools
+							? await runPi({ ...runOpts, tools: opts.hostTools, system: opts.system, extensionPath: path.join(ctx.extensionPath, 'dist', 'piExtension.mjs') })
+							: { stopReason: 'error', error: 'OpenCursor tools are not available for this Senpi turn.' };
 				}
 			} catch (e) {
 				if (opts.signal.aborted) {

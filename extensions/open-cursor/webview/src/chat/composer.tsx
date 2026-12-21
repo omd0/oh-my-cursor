@@ -243,6 +243,13 @@ export function Composer({ chat, liveCall, models, settings, mode, modelId, text
 		replaceRange(0, text.length, '/' + c.name + ' ');
 	};
 
+	const steer = (): void => {
+		if (!running || mode !== 'agent' || !text.trim()) { return; }
+		post({ type: 'steer', chatId: chat.id, text: text.trim(), context: [...contexts] });
+		onText('');
+		onContexts([]);
+	};
+
 	const submit = (): void => {
 		const t = text.trim();
 		if (!t && contexts.length === 0) { return; }
@@ -288,6 +295,11 @@ export function Composer({ chat, liveCall, models, settings, mode, modelId, text
 			}
 		}
 		if (e.key === 'Enter' && !composing) {
+			if (running && mode === 'agent' && e.altKey && !e.shiftKey && text.trim()) {
+				e.preventDefault();
+				steer();
+				return;
+			}
 			const send = settings.submitWithModEnter ? (e.metaKey || e.ctrlKey) : !e.shiftKey && !e.altKey;
 			if (send) {
 				e.preventDefault();
@@ -354,7 +366,7 @@ export function Composer({ chat, liveCall, models, settings, mode, modelId, text
 		}
 	};
 
-	const placeholder = running ? 'Queue a follow-up' : MODE_META[mode].placeholder;
+	const placeholder = running ? (mode === 'agent' ? 'Queue a follow-up or steer (Alt+Enter)' : 'Queue a follow-up') : MODE_META[mode].placeholder;
 	const suggest = mode !== 'help' && activeFile && !suggestDismissed && !contexts.some(c => c.uri === activeFile.uri && c.kind === activeFile.kind) ? activeFile : null;
 	const canSend = text.trim().length > 0 || contexts.length > 0;
 
@@ -475,16 +487,19 @@ export function Composer({ chat, liveCall, models, settings, mode, modelId, text
 						</button>
 					) : null}
 					{running ? (
-						<>
+						<div className="oc-turn-actions">
+							{mode === 'agent' && text.trim() ? (
+								<button type="button" className="oc-btn is-sm is-ghost" title="Interrupt and continue with this guidance (Alt+Enter)" aria-keyshortcuts="Alt+Enter" onClick={steer}>Steer</button>
+							) : null}
 							{canSend ? (
-								<button type="button" className="oc-send is-queue" title="Queue message (Enter)" aria-label="Queue message" onClick={submit}>
+								<button type="button" className="oc-send is-queue" title={'Queue message (' + (settings.submitWithModEnter ? MOD + 'Enter' : 'Enter') + ')'} aria-label="Queue message" onClick={submit}>
 									<Icon name="arrowUp" size={14} />
 								</button>
 							) : null}
 							<button type="button" className="oc-send is-stop" title="Stop (Esc)" aria-label="Stop" onClick={() => post({ type: 'stop', chatId: chat.id })}>
 								<Icon name="stop" size={12} />
 							</button>
-						</>
+						</div>
 					) : (
 						<button
 							type="button"

@@ -44,6 +44,7 @@ export interface ConfigValues {
 	'models.inline': string;
 	'models.tab': string;
 	'models.enabled': string[];
+	'models.hiddenCli': string[];
 	'models.custom': CustomModel[];
 	'providers.ollama.baseUrl': string;
 	'providers.ollama.numCtx': number;
@@ -55,6 +56,7 @@ export interface ConfigValues {
 	'tab.debounceMs': number;
 	'rules.user': string;
 	'index.enabled': boolean;
+	'index.backend': 'builtin' | 'gortex';
 	'index.embeddingModel': string;
 }
 
@@ -76,6 +78,7 @@ export const CONFIG_DEFAULTS: ConfigValues = {
 	'models.inline': '',
 	'models.tab': '',
 	'models.enabled': [],
+	'models.hiddenCli': [],
 	'models.custom': [],
 	'providers.ollama.baseUrl': 'http://localhost:11434',
 	'providers.ollama.numCtx': 16384,
@@ -87,6 +90,7 @@ export const CONFIG_DEFAULTS: ConfigValues = {
 	'tab.debounceMs': 75,
 	'rules.user': '',
 	'index.enabled': true,
+	'index.backend': 'builtin',
 	'index.embeddingModel': 'auto',
 };
 
@@ -110,9 +114,10 @@ export interface ProviderRow {
 }
 
 export interface CliRow {
-	id: 'claude-code' | 'codex' | 'grok' | 'gemini-cli' | 'opencode';
+	id: import('../cliAgents/types').CliAgentId;
 	label: string;
 	installed: boolean;
+	readonly models: readonly { readonly id: string; readonly label: string }[];
 	binaryPath?: string;
 	version?: string;
 	loggedIn?: boolean;
@@ -160,6 +165,7 @@ export interface SettingsState {
 	cli: CliRow[];
 	mcp: McpRow[];
 	index: IndexRow;
+	gortexModel: string;
 	rules: RuleRow[];
 	commands: CommandRow[];
 	hasWorkspace: boolean;
@@ -184,6 +190,12 @@ export type SettingsWebviewMessage =
 	| { readonly type: 'mcpSetEnabled'; readonly name: string; readonly enabled: boolean }
 	| { readonly type: 'mcpReload' }
 	| { readonly type: 'mcpOpenConfig'; readonly scope: 'user' | 'workspace' }
+	| { readonly type: 'gortexSetup' }
+	| { readonly type: 'gortexGraph' }
+	| { readonly type: 'gortexTracking' }
+	| { readonly type: 'gortexDeleteIndex' }
+	| { readonly type: 'gortexSmartTrack' }
+	| { readonly type: 'gortexEmbeddings' }
 	| { readonly type: 'indexRebuild' }
 	| { readonly type: 'indexClear' }
 	| { readonly type: 'openRule'; readonly uri: string }

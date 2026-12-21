@@ -4,11 +4,12 @@
 
 import type * as vscode from 'vscode';
 import type { FimRequest, LLMProvider, ModelInfo, ProviderId, StreamEvent, ChatRequest, ToolSchema } from './providers/types';
-import type { PendingFileEdit, ContextItem } from './shared/protocol';
+import type { PendingFileEdit, ContextItem, ModelOption } from './shared/protocol';
 
 export interface IProviderRegistry {
 	readonly onDidChangeModels: vscode.Event<void>;
 	getModels(): ModelInfo[];
+	listOptions(): Promise<ModelOption[]>;
 	getModel(id: string): ModelInfo | undefined;
 	/** Falls back to the first model that has a key. */
 	getDefaultModel(purpose: 'chat' | 'inline' | 'tab'): ModelInfo | undefined;
@@ -116,7 +117,7 @@ export interface IContextService {
  * originals so its edits go through the same Keep/Undo review and checkpoints as native agent edits.
  */
 export interface CliAgentInfo {
-	readonly id: 'claude-code' | 'codex' | 'grok' | 'gemini-cli' | 'opencode';
+	readonly id: import('./cliAgents/types').CliAgentId;
 	readonly label: string; // "Claude Code"
 	readonly binaryPath?: string; // resolved path, undefined = not installed
 	readonly version?: string;
@@ -127,6 +128,7 @@ export interface CliAgentInfo {
 }
 
 export interface CliTurnCallbacks {
+	readonly subagents?: import('./cliAgents/piTasks').CliSubagentHost;
 	onText(delta: string): void;
 	onThinking(delta: string): void;
 	onToolStart(part: import('./shared/protocol').ToolPart): void;
@@ -163,6 +165,8 @@ export interface ICliAgents {
 		effort?: import('./shared/protocol').Effort;
 		signal: AbortSignal;
 		callbacks: CliTurnCallbacks;
+		hostTools?: import('./cliAgents/types').CliToolHost;
+		system?: string;
 	}): Promise<{ sessionId?: string; stopReason: 'done' | 'aborted' | 'error'; error?: string }>;
 }
 

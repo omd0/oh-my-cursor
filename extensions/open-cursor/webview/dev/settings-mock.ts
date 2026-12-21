@@ -25,15 +25,17 @@ const state: SettingsState = {
 		{ id: 'custom', label: 'Custom (OpenAI compatible)', hasKey: false, keyless: false },
 	],
 	cli: [
-		{ id: 'claude-code', label: 'Claude Code', installed: true, binaryPath: '/Users/dev/.local/bin/claude', version: '2.4.1', loggedIn: true, installHint: 'npm install -g @anthropic-ai/claude-code', loginHint: 'Run `claude` once in a terminal and sign in with your Claude account.' },
-		{ id: 'codex', label: 'Codex', installed: true, binaryPath: '/opt/homebrew/bin/codex', version: '0.9.0', loggedIn: false, installHint: 'npm install -g @openai/codex', loginHint: 'Run `codex login` in a terminal and sign in with ChatGPT.' },
-		{ id: 'gemini-cli', label: 'Gemini CLI', installed: false, installHint: 'npm install -g @google/gemini-cli', loginHint: 'Run `gemini` once in a terminal and sign in with Google.' },
+		{ id: 'claude-code', label: 'Claude Code', models: [{ id: 'default', label: 'Default' }], installed: true, binaryPath: '/Users/dev/.local/bin/claude', version: '2.4.1', loggedIn: true, installHint: 'npm install -g @anthropic-ai/claude-code', loginHint: 'Run `claude` once in a terminal and sign in with your Claude account.' },
+		{ id: 'codex', label: 'Codex', models: [{ id: 'default', label: 'Default' }, { id: 'gpt-5.2-codex', label: 'GPT-5.2-Codex' }], installed: true, binaryPath: '/opt/homebrew/bin/codex', version: '0.9.0', loggedIn: true, installHint: 'npm install -g @openai/codex', loginHint: 'Run `codex login` in a terminal and sign in with ChatGPT.' },
+		{ id: 'pi', label: 'Pi (Senpi)', models: [{ id: 'default', label: 'Default' }, { id: 'anthropic/claude-sonnet', label: 'Claude Sonnet' }], installed: true, binaryPath: '/opt/homebrew/bin/senpi', installHint: 'Install Senpi', loginHint: 'Sign in to a provider in Senpi.' },
+		{ id: 'gemini-cli', label: 'Gemini CLI', models: [{ id: 'default', label: 'Default' }], installed: false, installHint: 'npm install -g @google/gemini-cli', loginHint: 'Run `gemini` once in a terminal and sign in with Google.' },
 	],
 	mcp: [
 		{ name: 'filesystem', status: 'ready', toolCount: 11, source: '~/.open-cursor/mcp.json', transport: 'stdio' },
 		{ name: 'github', status: 'error', error: 'spawn npx ENOENT. Is Node on your PATH?', toolCount: 0, source: '.cursor/mcp.json', transport: 'stdio' },
 		{ name: 'figma', status: 'disabled', toolCount: 0, source: '.cursor/mcp.json', transport: 'http' },
 	],
+	gortexModel: 'API · google/embeddinggemma-300m',
 	index: { state: 'indexing', files: 1284, chunks: 9120, progress: 0.62 },
 	rules: [
 		{ name: 'typescript-style', source: '.cursor/rules/typescript-style.mdc', scope: 'workspace', uri: 'file:///a', description: 'Strict TypeScript, tabs, no default exports' },
@@ -64,6 +66,16 @@ let saved: unknown;
 				setTimeout(() => emit({ type: 'verify', provider: m.provider, status: 'ok', message: 'Connected' }), 800);
 			} else if (m.type === 'setConfig') {
 				(state.config as unknown as Record<string, unknown>)[m.key] = m.value;
+			} else if (m.type === 'setModelEnabled' && m.id.startsWith('cli:')) {
+				const hidden = new Set(state.config['models.hiddenCli']);
+				if (m.enabled) { hidden.delete(m.id); } else { hidden.add(m.id); }
+				state.config['models.hiddenCli'] = [...hidden];
+				if (!m.enabled) {
+					for (const key of ['models.default', 'models.inline', 'models.tab'] as const) {
+						if (state.config[key] === m.id) { state.config[key] = ''; }
+					}
+				}
+				emit({ type: 'state', state });
 			} else {
 				console.info('[mock settings host]', m);
 			}

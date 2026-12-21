@@ -17,7 +17,8 @@
 	},
 	"main": "./dist/extension.js",
 	"activationEvents": [
-		"onStartupFinished"
+		"onStartupFinished",
+		"onUri"
 	],
 	"extensionKind": [
 		"workspace",
@@ -52,6 +53,11 @@
 	],
 	"contributes": {
 		"commands": [
+			{
+				"command": "openCursor.live.transcript",
+				"title": "View or Attach Gemini Live Transcript",
+				"category": "OpenCursor"
+			},
 			{
 				"command": "openCursor.live.start",
 				"title": "Start Gemini Live Voice Chat",
@@ -220,6 +226,31 @@
 			{
 				"command": "openCursor.mcp.openWorkspaceConfig",
 				"title": "Open Workspace MCP Config",
+				"category": "OpenCursor"
+			},
+			{
+				"command": "openCursor.gortex.graph",
+				"title": "Gortex: Open Graph in Browser",
+				"category": "OpenCursor"
+			},
+			{
+				"command": "openCursor.gortex.smartTrack",
+				"title": "Gortex: Smart Track",
+				"category": "OpenCursor"
+			},
+			{
+				"command": "openCursor.gortex.tracking",
+				"title": "Gortex: Manage Repository Tracking",
+				"category": "OpenCursor"
+			},
+			{
+				"command": "openCursor.gortex.setup",
+				"title": "Gortex: Install and Set Up",
+				"category": "OpenCursor"
+			},
+			{
+				"command": "openCursor.gortex.embeddings",
+				"title": "Gortex: Manage Embedding Models",
 				"category": "OpenCursor"
 			},
 			{
@@ -720,7 +751,7 @@
 					"openCursor.cli.enabled": {
 						"type": "boolean",
 						"default": true,
-						"markdownDescription": "Offer installed agent CLIs (Claude Code, Codex, Grok, Gemini CLI, OpenCode) in the model picker. They run on your own subscription."
+						"markdownDescription": "Offer installed agent CLIs (Claude Code, Codex, Grok, Gemini CLI, OpenCode, and Senpi) in the model picker. Each uses its own configured models and credentials."
 					},
 					"openCursor.cli.paths": {
 						"type": "object",
@@ -741,6 +772,9 @@
 								"type": "string"
 							},
 							"opencode": {
+								"type": "string"
+							},
+							"pi": {
 								"type": "string"
 							}
 						},
@@ -801,7 +835,16 @@
 					"openCursor.index.enabled": {
 						"type": "boolean",
 						"default": true,
-						"description": "Index the workspace for semantic codebase search. Without an embedding backend, search falls back to ripgrep keyword search."
+						"description": "Use the selected workspace index for codebase search. When disabled, search uses keywords."
+					},
+					"openCursor.index.backend": {
+						"type": "string",
+						"enum": [
+							"builtin",
+							"gortex"
+						],
+						"default": "builtin",
+						"description": "Use OpenCursor embeddings or the local Gortex daemon's existing symbol index. Gortex requires no MCP server."
 					},
 					"openCursor.index.embeddingModel": {
 						"type": "string",
@@ -869,6 +912,14 @@
 						},
 						"default": [],
 						"markdownDescription": "Model ids shown in the picker. Empty shows every available model."
+					},
+					"openCursor.models.hiddenCli": {
+						"type": "array",
+						"items": {
+							"type": "string"
+						},
+						"default": [],
+						"markdownDescription": "Agent CLI model IDs hidden from OpenCursor model pickers."
 					},
 					"openCursor.models.custom": {
 						"type": "array",

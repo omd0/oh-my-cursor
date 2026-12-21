@@ -51,4 +51,4 @@ export function openCodeVariant(e: Effort | undefined): string | undefined {
 }
 
 /** CLIs that take an effort level from us. */
-export const EFFORT_CLIS: readonly string[] = ['claude-code', 'codex', 'opencode'];
+export const EFFORT_CLIS: readonly string[] = ['claude-code', 'codex', 'opencode', 'pi'];

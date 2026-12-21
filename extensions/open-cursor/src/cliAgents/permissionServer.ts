@@ -1,21 +1,21 @@
 /*---------------------------------------------------------------------------------------------
  *  OpenCursor. MIT License.
- *  Tiny stdio MCP server exposing one tool, `approve`, used as Claude Code's
- *  `--permission-prompt-tool mcp__oc__approve`. Claude Code calls it for every tool use that needs
- *  permission; we relay the request to the extension over a local socket (JSON lines) and return
- *  the extension's decision. Standalone: bundled to dist/permissionServer.js, no imports from the
- *  extension, only node builtins.
+ *  Stdio MCP server for Claude Code's `--permission-prompt-tool mcp__oc__approve` and
+ *  editor-hosted tools. It relays requests over an authenticated local JSONL socket.
+ *  Standalone at runtime: bundled to dist/permissionServer.js with Node builtins only.
  *
  *  Env: OC_PERM_SOCKET (unix socket / named pipe path), OC_PERM_TOKEN (shared secret).
  *--------------------------------------------------------------------------------------------*/
 
 import * as net from 'net';
 import * as readline from 'readline';
+import type { ToolSchema } from '../providers/types';
 
 type Json = Record<string, unknown>;
 
 const socketPath = process.env.OC_PERM_SOCKET ?? '';
 const token = process.env.OC_PERM_TOKEN ?? '';
+const editorTools: ToolSchema[] = JSON.parse(process.env.OC_EDITOR_TOOLS ?? '[]');
 
 let sock: net.Socket | undefined;
 let nextId = 1;
@@ -69,7 +69,7 @@ async function ask(args: Json): Promise<Json> {
 		const id = nextId++;
 		return await new Promise<Json>(resolve => {
 			pending.set(id, resolve);
-			s.write(JSON.stringify({ id, tool_name: args.tool_name, input: args.input ?? {}, tool_use_id: args.tool_use_id }) + '\n');
+			s.write(JSON.stringify({ id, operation: args.operation, tool_name: args.tool_name, input: args.input ?? {}, tool_use_id: args.tool_use_id }) + '\n');
 		});
 	} catch {
 		return { behavior: 'deny', message: 'OpenCursor approval channel is unavailable.' };
@@ -106,6 +106,7 @@ async function handle(msg: Json): Promise<void> {
 								required: ['tool_name', 'input'],
 							},
 						},
+						...editorTools.filter(t => t.name !== 'approve').map(t => ({ name: t.name, description: t.description, inputSchema: t.parameters })),
 					],
 				},
 			});
@@ -113,6 +114,18 @@ async function handle(msg: Json): Promise<void> {
 		case 'tools/call': {
 			const p = (msg.params ?? {}) as Json;
 			const a = (p.arguments ?? {}) as Json;
+			if (p.name !== 'approve') {
+				const tool = editorTools.find(t => t.name === p.name);
+				if (!tool) {
+					send({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown OpenCursor tool.' } });
+					return;
+				}
+				const result = await ask({ operation: 'execute', tool_name: tool.name, tool_use_id: `oc-mcp-${id}`, input: a });
+				const error = typeof result.error === 'string' ? result.error : result.behavior === 'deny' ? result.message : undefined;
+				const text = error ?? (typeof result.text === 'string' ? result.text : 'OpenCursor tool returned no text.');
+				send({ jsonrpc: '2.0', id, result: { content: [{ type: 'text', text }], ...(error === undefined ? {} : { isError: true }) } });
+				return;
+			}
 			const r = await ask(a);
 			// The permission prompt tool contract: a JSON text block of {behavior, updatedInput | message}.
 			const decision =

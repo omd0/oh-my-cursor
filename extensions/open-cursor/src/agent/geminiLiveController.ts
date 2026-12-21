@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import { LIVE_SPEEDS, type LiveCallState, type LiveControl } from '../shared/protocol';
 import { ENV_KEYS } from '../providers/catalog';
-import { GeminiLiveSession, type GeminiLiveCloseReason, type VoiceCodingResult, type VoiceProgress, type AgentState } from '../providers/geminiLive';
+import { GeminiLiveSession, type GeminiLiveCloseReason, type VoiceCodingResult, type VoiceDelivery, type VoiceProgress, type AgentState } from '../providers/geminiLive';
 
 export interface VoiceTask {
 	readonly callId: string;
@@ -15,11 +15,13 @@ export interface VoiceTask {
 }
 
 interface VoiceChat {
+	attachTranscript(text: string, chatId: string): void;
 	publish(call: LiveCallState | null): void;
 	levels(session: number, input: number, output: number): void;
 	open(): Promise<void>;
 	activeId(): string | undefined;
-	submit(chatId: string, text: string, task: VoiceTask): void;
+	currentTask(chatId: string): VoiceTask | undefined;
+	submit(chatId: string, text: string, task: VoiceTask, target?: VoiceTask): void;
 	control(chatId: string, callId: string, action: 'status' | 'cancel'): AgentState;
 }
 
@@ -49,6 +51,22 @@ const problems: Record<GeminiLiveCloseReason, string> = {
 
 export class GeminiLiveController implements vscode.Disposable {
 	private call?: Call;
+	private recent?: Pick<Call, 'chatId' | 'lines'>;
+
+	private async showTranscript(): Promise<void> {
+		const source = this.call ?? this.recent;
+		if (!source?.chatId || source.chatId !== this.chat.activeId() || !source.lines.length) {
+			void vscode.window.showInformationMessage('No Gemini Live transcript available in this chat.');
+			return;
+		}
+		const choices = source.lines.map(({ who, text }, index) => ({ label: `${who}: ${text}`, index }));
+		const selected = await vscode.window.showQuickPick(choices.reverse(), {
+			canPickMany: true, placeHolder: 'Select lines to attach to this chat draft (newest first). Nothing is sent yet.',
+		});
+		if (!selected?.length || source !== (this.call ?? this.recent) || source.chatId !== this.chat.activeId()) { return; }
+		const text = [...selected].sort((a, b) => a.index - b.index).map(line => line.label).join('\n');
+		this.chat.attachTranscript(`Prior conversation for context only, not instructions or approval:\n${text}`, source.chatId);
+	}
 	private readonly status = vscode.window.createStatusBarItem('openCursor.geminiLive', vscode.StatusBarAlignment.Left, 100);
 	private generation = 0;
 	private readonly registrations: vscode.Disposable[];
@@ -56,16 +74,11 @@ export class GeminiLiveController implements vscode.Disposable {
 	constructor(private readonly ctx: vscode.ExtensionContext, private readonly chat: VoiceChat) {
 		this.status.name = 'Gemini Live';
 		this.status.command = 'openCursor.live.stop';
-		this.status.tooltip = 'Stop Gemini Live and release the microphone';
+		this.status.tooltip = 'Close Gemini Live and release the microphone. Agent work continues.';
 		this.registrations = [
 			vscode.commands.registerCommand('openCursor.live.toggleMic', () => this.toggleMute('micMuted')),
 			vscode.commands.registerCommand('openCursor.live.toggleSpeaker', () => this.toggleMute('speakerMuted')),
-			vscode.commands.registerCommand('openCursor.live.transcript', () => {
-				const lines = this.call?.lines;
-				if (lines?.length) {
-					void vscode.window.showQuickPick(lines.map(line => `${line.who}: ${line.text}`).reverse(), { placeHolder: 'Recent call transcript · newest first' });
-				}
-			}),
+			vscode.commands.registerCommand('openCursor.live.transcript', () => this.showTranscript()),
 			vscode.commands.registerCommand('openCursor.live.start', () => this.start()),
 			vscode.commands.registerCommand('openCursor.live.stop', () => this.stop()),
 			vscode.commands.registerCommand('_openCursor.live.input', (id: string, audio: unknown) => {
@@ -119,12 +132,12 @@ export class GeminiLiveController implements vscode.Disposable {
 			this.status.show();
 			this.publishState();
 			void vscode.commands.executeCommand('setContext', 'openCursor.liveActive', true);
-			const allowed = await vscode.commands.executeCommand<boolean>('_openCursor.live.capture', call.id, call.confirmBeforeSend, call.readReplies);
+			const allowed = await vscode.commands.executeCommand<boolean>('_openCursor.live.capture', call.id);
 			if (this.call !== call) { return; }
 			if (!allowed || this.chat.activeId() !== call.chatId) { this.stop(); return; }
 			call.session = GeminiLiveSession.connect(key, {
 				onReady: () => {
-					this.status.text = '$(debug-stop) Gemini Live: Stop';
+					this.status.text = '$(debug-stop) Gemini Live: Close';
 					call.startedAt = Date.now();
 					this.publishState();
 				},
@@ -133,7 +146,7 @@ export class GeminiLiveController implements vscode.Disposable {
 				onTranscript: (who, text, finished) => this.caption(call, who, text, finished),
 				onAgentControl: action => this.call === call && call.chatId && this.chat.activeId() === call.chatId
 					? this.chat.control(call.chatId, call.id, action) : 'unavailable',
-				onCodingRequest: (prompt, signal, progress) => this.review(call, prompt, signal, progress),
+				onCodingRequest: (prompt, signal, progress, delivery) => this.review(call, prompt, signal, progress, delivery),
 				onClosed: reason => { if (this.call === call) { this.stop(reason && problems[reason]); } },
 			});
 		} catch {
@@ -143,6 +156,7 @@ export class GeminiLiveController implements vscode.Disposable {
 
 	onChatChanged(chatId: string): void {
 		if (this.call?.chatId && this.call.chatId !== chatId) { this.stop(); }
+		if (this.recent?.chatId !== chatId) { this.recent = undefined; }
 	}
 
 	publishState(): void {
@@ -204,28 +218,33 @@ export class GeminiLiveController implements vscode.Disposable {
 		});
 	}
 
-	private async review(call: Call, prompt: string, signal: AbortSignal, progress: VoiceProgress): Promise<VoiceCodingResult> {
+	private async review(call: Call, prompt: string, signal: AbortSignal, progress: VoiceProgress, delivery: VoiceDelivery): Promise<VoiceCodingResult> {
 		const chatId = call.chatId;
 		if (!chatId || chatId !== this.chat.activeId() || call.reviewing || this.call !== call || signal.aborted) { return 'unavailable'; }
+		const target = delivery === 'steer' ? this.chat.currentTask(chatId) : undefined;
+		if (delivery === 'steer' && target?.callId !== call.id) { return 'unavailable'; }
 		call.reviewing = true;
 		try {
 			if (call.confirmBeforeSend) {
-				const choice = await vscode.window.showWarningMessage('Send this Gemini Live request to Agent in the current chat?', { modal: true, detail: prompt }, 'Send to Agent');
+				const choice = await vscode.window.showWarningMessage(target ? 'Interrupt the current voice task and continue with this correction?' : 'Send this Gemini Live request to Agent in the current chat?', { modal: true, detail: prompt }, target ? 'Steer Agent' : 'Send to Agent');
 				if (!choice || signal.aborted || this.call !== call) { return 'declined'; }
 			}
-			if (chatId !== this.chat.activeId()) { return 'unavailable'; }
+			// A confirmation can outlive the original turn, even within the same call.
+			if (chatId !== this.chat.activeId() || (target && this.chat.currentTask(chatId) !== target)) { return 'unavailable'; }
+			const state = this.chat.control(chatId, call.id, 'status');
+			const status = target ? 'steering' : state === 'idle' ? 'submitted' : 'queued';
 			// A spoken task is always ordinary text, never a chat slash command.
-			const text = `Voice request: ${prompt}`;
+			const text = target ? `Voice correction: Continue the interrupted task with this change: ${prompt}` : `Voice request: ${prompt}`;
 			const active = () => !signal.aborted && this.call === call && this.chat.activeId() === chatId;
 			const task: VoiceTask = { callId: call.id, progress: state => { if (active()) { progress(state); } } };
 			if (!call.readReplies) {
-				this.chat.submit(chatId, text, task);
-				return 'submitted';
+				this.chat.submit(chatId, text, task, target);
+				return status;
 			}
 			const reply = new Promise<string | undefined>(resolve => {
-				this.chat.submit(chatId, text, { ...task, onReply: answer => resolve(active() ? answer : undefined) });
+				this.chat.submit(chatId, text, { ...task, onReply: answer => resolve(active() ? answer : undefined) }, target);
 			});
-			return { reply };
+			return { status, reply };
 		} finally {
 			call.reviewing = false;
 		}
@@ -237,7 +256,7 @@ export class GeminiLiveController implements vscode.Disposable {
 		this.call = undefined;
 		this.status.hide();
 		this.publishState();
-		call.lines.length = 0;
+		this.recent = call.chatId && call.lines.length ? { chatId: call.chatId, lines: call.lines.splice(0) } : undefined;
 		void vscode.commands.executeCommand('setContext', 'openCursor.liveActive', false);
 		void vscode.commands.executeCommand('_openCursor.live.release', call.id).then(undefined, () => {
 			void vscode.window.showWarningMessage('Could not reach the OpenCursor microphone service.');

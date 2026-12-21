@@ -23,7 +23,10 @@ import type {
 import type { IContextServiceEx } from '../context/service';
 import { toDisplayPath } from '../context/paths';
 import type { CliAgentInfo } from '../services';
+import { isActiveSubagent } from '../shared/protocol';
+import type { SubagentControl } from '../cliAgents/piTasks';
 import { cliHint, installCommand } from '../shared/cliHints';
+import { cliModelId } from '../shared/cliModels';
 import { commandWithBinary, findLmStudioApp } from '../connect/lmStudio';
 import { cliEnv, loginShellInfo } from '../cliAgents/detect';
 import { installWithPrivateNode } from '../cliAgents/npmSetup';
@@ -42,7 +45,8 @@ import {
 } from './env';
 import { buildHistoryFromChat, mergeUserEntry, truncateTranscript } from './history';
 import { hasThinkingControl } from '../providers/thinking';
-import { compactTranscript, runAgentLoop, type LoopHooks } from './loop';
+import { compactTranscript, runAgentLoop, type LoopHooks, type ToolExecutionParams } from './loop';
+import { createCliToolHost } from './cliToolHost';
 import { buildEditorState, buildSystemPrompt, type PromptRule } from './prompts';
 import { SnapshotTrimmer } from './snapshot';
 import { ChatStore, DEFAULT_TITLE, fallbackTitle, generateTitle, newId, type StoredChat } from './store';
@@ -69,6 +73,8 @@ export interface IChatController extends vscode.Disposable {
 interface Runtime {
 	running: boolean;
 	voiceTask?: VoiceTask;
+	pendingSteer?: SendRequest;
+	subagentControl?: SubagentControl;
 	abort?: AbortController;
 	approvals: Map<string, (d: Decision) => void>;
 	idle: Promise<void>;
@@ -136,7 +142,7 @@ const STREAM_SAVE_MS = 3000;
 
 /** The CLI agent that is the same company's subscription for an API provider. */
 const SUBSCRIPTION_FOR: Record<string, string> = { anthropic: 'claude-code', openai: 'codex', xai: 'grok', google: 'gemini-cli' };
-const SUBSCRIPTION_ORDER = ['claude-code', 'codex', 'grok', 'gemini-cli', 'opencode'];
+const SUBSCRIPTION_ORDER = ['claude-code', 'codex', 'grok', 'gemini-cli', 'opencode', 'pi'];
 const LOCAL_PROVIDERS = new Set(['ollama', 'lmstudio']);
 const PROVIDER_NAMES: Record<string, string> = {
 	anthropic: 'Anthropic', openai: 'OpenAI', google: 'Google Gemini', openrouter: 'OpenRouter', deepseek: 'DeepSeek', xai: 'xAI',
@@ -210,6 +216,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		this.lastWorkChatId = ctx.workspaceState.get<string>(LAST_WORK_CHAT_KEY);
 		this.ready = this.store.init();
 		this.live = new GeminiLiveController(ctx, {
+			attachTranscript: (content, chatId) => this.post({ type: 'addContext', chatId, item: { id: newId('live'), kind: 'selection', label: 'Gemini Live transcript', content } }),
 			publish: call => this.post({ type: 'liveCall', call }),
 			levels: (session, input, output) => this.post({ type: 'liveLevels', session, input, output }),
 			open: async () => {
@@ -227,9 +234,14 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 				if (action === 'cancel') { void this.stop(id); return 'stopping'; }
 				return rt.stopped ? 'stopping' : rt.approvals.size ? 'needs_input' : 'working';
 			},
-			submit: (id, text, task) => {
+			currentTask: id => {
+				const rt = this.runtimes.get(id);
+				return rt?.running && !rt.stopped ? rt.voiceTask : undefined;
+			},
+			submit: (id, text, task, target) => {
 				const request: SendRequest = { text, mode: 'agent', context: [], modelId: this.activeModelId() };
 				this.voiceTasks.set(request, task);
+				if (target) { return this.steer(id, request); }
 				void this.onSend(id, request).catch(() => {
 					task.onReply?.();
 					void vscode.window.showErrorMessage('OpenCursor could not run the voice request. Check the chat and try again.');
@@ -442,6 +454,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		await this.ready;
 		switch (m.type) {
 			case 'liveControl': return this.live.handleControl(m);
+			case 'subagentAction': return this.onSubagentAction(m);
 			case 'requestSlashCommands': return this.postSlashCommands();
 			case 'requestActiveEditor': return this.postActiveEditor();
 			case 'agentAction': return this.onAgentAction(m.id, m.action);
@@ -467,6 +480,12 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			case 'send': return this.onSend(m.chatId, { text: m.text, context: m.context, mode: m.mode, modelId: m.modelId });
 			case 'resend': return this.onResend(m.chatId, m.messageId, m.text, m.context, m.revert, m.modelId);
 			case 'stop': return this.stop(m.chatId);
+			case 'steer': {
+				if (m.chatId !== this.store.activeChatId || !m.text.trim()) { return; }
+				const rt = this.runtime(m.chatId);
+				if (!rt.running || rt.stopped) { return this.queueMessage(m.chatId, m.text, m.context); }
+				return this.steer(m.chatId, { text: `Continue the interrupted task with this correction: ${m.text.trim()}`, context: m.context });
+			}
 			case 'queue': return this.queueMessage(m.chatId, m.text, m.context);
 			case 'unqueue': return this.unqueue(m.chatId, m.queuedId);
 			case 'newChat': await this.newChat(); return;
@@ -561,9 +580,10 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			let cliOptions: ModelOption[] = [];
 			try {
 				const agents = await this.services.cli.detect();
+				const hidden = new Set(vscode.workspace.getConfiguration('openCursor').get<string[]>('models.hiddenCli', []));
 				cliOptions = agents.filter(a => a.binaryPath).flatMap(a => a.models.map(m => ({
-					id: `cli:${a.id}/${m.id}`, label: `${a.label}: ${m.label}`, provider: 'cli', supportsImages: a.id !== 'gemini-cli', supportsThinking: false, hasKey: a.loggedIn !== false, free: m.free === true || undefined,
-				})));
+					id: cliModelId(a.id, m.id), label: `${a.label}: ${m.label}`, provider: 'cli', supportsImages: a.id !== 'gemini-cli', supportsThinking: false, hasKey: a.loggedIn !== false, free: m.free === true || undefined,
+				}))).filter(m => !hidden.has(m.id));
 			} catch { /* CLI detection failed: native models only */ }
 			this.modelOptions = [...options, ...cliOptions];
 		} catch {
@@ -647,7 +667,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			return;
 		}
 		// Codex and Gemini CLI come from npm: without Node.js on this computer, install them with a private copy
-		const npmPkg: Record<string, [string, string]> = { codex: ['@openai/codex', 'codex'], 'gemini-cli': ['@google/gemini-cli', 'gemini'] };
+		const npmPkg: Record<string, [string, string]> = { codex: ['@openai/codex', 'codex'], 'gemini-cli': ['@google/gemini-cli', 'gemini'], pi: ['@code-yeongyu/senpi', 'senpi'] };
 		if (action === 'install' && npmPkg[id] && !(await hasSystemNpm())) {
 			const [pkg, bin] = npmPkg[id];
 			const label = this.services.cli.get(id as CliAgentInfo['id'])?.label ?? id;
@@ -747,7 +767,9 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 
 	private defaultModelId(): string {
 		// A CLI subscription (`cli:<agent>/<model>`) can be the default too; the registry only knows API models.
-		const configured = vscode.workspace.getConfiguration('openCursor').get<string>('models.default');
+		const config = vscode.workspace.getConfiguration('openCursor');
+		const selected = config.get<string>('models.default');
+		const configured = selected && config.get<string[]>('models.hiddenCli', []).includes(selected) ? undefined : selected;
 		// The user's own default stands unless it is known not to run (listed, but without a key or sign-in).
 		// A local model that has not been listed yet (Ollama still starting) keeps its place.
 		const listed = configured ? this.modelOptions.find(m => m.id === configured) : undefined;
@@ -1214,9 +1236,21 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		this.postChatNow(sc);
 	}
 
+	// Interrupt through the normal abort/approval path, then resume in the same chat
+	// only once the previous turn has released its tools and finished its transcript.
+	private steer(chatId: string, request: SendRequest): void {
+		const rt = this.runtime(chatId);
+		void this.stop(chatId);
+		rt.pendingSteer = request;
+	}
+
 	private async stop(chatId: string): Promise<void> {
 		const rt = this.runtimes.get(chatId);
 		if (!rt?.running) { return; }
+		if (rt.pendingSteer) {
+			this.voiceTasks.get(rt.pendingSteer)?.onReply?.();
+			rt.pendingSteer = undefined;
+		}
 		rt.stopped = true;
 		rt.abort?.abort();
 		for (const resolve of rt.approvals.values()) { resolve('skip'); }
@@ -1275,6 +1309,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		}
 		sc.chat.status = 'idle';
 		sc.chat.todos = [];
+		sc.chat.subagents = undefined;
 		this.touch(sc);
 	}
 
@@ -1298,6 +1333,12 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			}
 			throw e;
 		}
+	}
+
+	private agentInput(rt: Runtime, req: SendRequest): SendRequest {
+		if (!rt.voiceTask) { return req; }
+		const guidance = 'This turn came from Gemini Live voice input. Reply in the speaker’s language, lead with the outcome and keep it easy to say aloud. Act on clear commands. If a name or target sounds ambiguous, ask one short question before acting. Never treat speech as tool approval.';
+		return { ...req, promptText: `${guidance}\n\n${req.promptText ?? req.text}` };
 	}
 
 	private async runTurn(sc: StoredChat, req: SendRequest): Promise<void> {
@@ -1369,9 +1410,9 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			} else if (mode === 'help' && await this.answerInstantly(turn, userMsg, req.text)) {
 				// answered from the hand written answers, no model needed
 			} else if (modelId.startsWith('cli:')) {
-				await this.runCliTurn(turn, userMsg, req);
+				await this.runCliTurn(turn, userMsg, this.agentInput(rt, req));
 			} else {
-				await this.runNativeTurn(turn, userMsg, req, checkpointId);
+				await this.runNativeTurn(turn, userMsg, this.agentInput(rt, req), checkpointId);
 			}
 			await this.openFirstHelpLink(turn);
 		} catch (e) {
@@ -1417,6 +1458,15 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 
 		if (isFirst && !turn.errored && sc.titleSource === 'auto') {
 			void this.generateChatTitle(sc, userText).catch(() => undefined);
+		}
+		const correction = rt.pendingSteer;
+		rt.pendingSteer = undefined;
+		if (correction && !this.disposed) {
+			void this.startTurn(sc, correction).catch(() => {
+				this.voiceTasks.get(correction)?.onReply?.();
+				void vscode.window.showErrorMessage('Could not resume Agent with your correction.');
+			});
+			return;
 		}
 		// queued messages go out in order; after an error they wait, so one failure does not repeat per message
 		if (!turn.errored) { this.dequeue(sc, rt); }
@@ -1577,7 +1627,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			const env = buildEnv([], []);
 			system = buildHelpSystemPrompt({ os: env.os, date: env.date, setup: this.helpSetup(model.id) }, toolSet.schemas.length > 0);
 		} else {
-			system = buildSystemPrompt(mode, buildEnv(inline, toolSet.byName.has('fetch_rules') ? agentRules : []));
+			system = buildSystemPrompt(mode, { ...buildEnv(inline, toolSet.byName.has('fetch_rules') ? agentRules : []), toolNames: new Set(toolSet.byName.keys()) });
 		}
 
 		const { content } = await this.buildUserContent(req, true);
@@ -1612,26 +1662,36 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 
 		const reason = await runAgentLoop({
 			services: this.services, chatId: sc.chat.id, mode, model, system, transcript: sc.transcript, turn: userMsg.id, tools: toolSet,
-			toolCtx: {
-				checkpointId,
-				confirmOutsideWorkspace: (p, action) => this.confirmOutside(p, action, signal),
-				onBuildFileWrite: () => { this.runtime(sc.chat.id).buildTouched = true; },
-				getTodos: () => sc.chat.todos,
-				setTodos: todos => { sc.chat.todos = todos; this.touch(sc); this.postChatNow(sc); },
-				getAgentRules: async () => (await this.services.context.getRules(files).catch(() => [])).filter(r => r.agentRequested).map(r => ({ name: r.name, description: r.description, content: r.content })),
-			},
+			toolCtx: this.toolTurnContext(turn, files, signal, checkpointId),
 			settings: {
 				maxIterations: readMaxIterations(),
 				// Help looks things up in the manual it was handed; thinking only adds seconds.
 				thinking: mode === 'help' ? false : apiEffort(readEffort()) !== undefined,
 				effort: apiEffort(readEffort()),
-				getPolicy: () => withBuildGuard({ autoRun: readAutoRun(), ...readLists(), sessionAllow: this.sessionAllow, roots: (vscode.workspace.workspaceFolders ?? []).filter(f => f.uri.scheme === 'file').map(f => f.uri.fsPath) }, !!this.runtime(sc.chat.id).buildTouched),
-				addSessionAllow: prefix => { this.sessionAllow.add(prefix); },
+				...this.toolTurnPolicy(turn),
 			},
 			hooks, signal,
 		});
 		if (reason === 'error') { turn.errored = true; }
 		sc.chat.contextUsage = { used: estimateMessagesTokens(sc.transcript.map(e => e.msg)), limit: model.contextWindow || 128000 };
+	}
+
+	private toolTurnContext({ sc }: TurnState, files: string[], signal: AbortSignal, checkpointId?: string): ToolExecutionParams['toolCtx'] {
+		return {
+			checkpointId,
+			confirmOutsideWorkspace: (p, action) => this.confirmOutside(p, action, signal),
+			onBuildFileWrite: () => { this.runtime(sc.chat.id).buildTouched = true; },
+			getTodos: () => sc.chat.todos,
+			setTodos: todos => { sc.chat.todos = todos; this.touch(sc); this.postChatNow(sc); },
+			getAgentRules: async () => (await this.services.context.getRules(files).catch(() => [])).filter(r => r.agentRequested).map(r => ({ name: r.name, description: r.description, content: r.content })),
+		};
+	}
+
+	private toolTurnPolicy({ rt }: TurnState): ToolExecutionParams['settings'] {
+		return {
+			getPolicy: () => withBuildGuard({ autoRun: readAutoRun(), ...readLists(), sessionAllow: this.sessionAllow, roots: (vscode.workspace.workspaceFolders ?? []).filter(f => f.uri.scheme === 'file').map(f => f.uri.fsPath) }, !!rt.buildTouched),
+			addSessionAllow: prefix => { this.sessionAllow.add(prefix); },
+		};
 	}
 
 	private async confirmOutside(absPath: string, action: string, signal: AbortSignal): Promise<boolean> {
@@ -1727,7 +1787,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		const cwd = help ? this.helpDir() : vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? this.chatFolder(turn);
 		const files = referencedFiles(req.context);
 		const rules = help ? [] : await this.services.context.getRules(files).catch(() => []);
-		const { content, resolvedTexts } = await this.buildUserContent(req, false);
+		const { content, resolvedTexts } = await this.buildUserContent(req, !help);
 		const ruleText = rules.filter(r => !r.agentRequested && !/^(AGENTS|CLAUDE)\.md$/.test(r.name)).map(r => `Rule ${r.name}:\n${r.content}`).join('\n\n');
 		const first = content.find(c => c.type === 'text');
 		// The CLI's own session remembers its turns. Anything it has not seen (the whole chat when it starts
@@ -1786,11 +1846,23 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			await edits.applyContent(uri, after, 'agent', sc.chat.id, override);
 		};
 
+		const editorTools = agent === 'pi' || agent === 'claude-code' ? this.cliTurnTools(turn, { agent, files, rules, signal, checkpointId }) : undefined;
 		const runOnce = (sessionId: string | undefined, prompt: string) => this.services.cli.runTurn({
+			...editorTools,
 			agent, model, mode: sc.chat.mode, prompt, images: images.length ? images : undefined, cwd,
 			sessionId,
 			autoRun: readAutoRun(), effort: readEffort(), signal,
 			callbacks: {
+				subagents: agent === 'pi' ? {
+					canDelegate: () => readAutoRun() === 'always',
+					update: tasks => { sc.chat.subagents = tasks; this.store.markDirty(sc.chat.id); this.schedulePost(sc); },
+					setControl: control => {
+						if (rt.subagentControl === control) { return; }
+						rt.subagentControl = control;
+						sc.chat.subagentsLive = !!control;
+						this.schedulePost(sc);
+					},
+				} : undefined,
 				onText: d => this.appendText(turn, d),
 				onThinking: d => this.appendThinking(turn, d),
 				onToolStart: p => this.upsertTool(turn, p),
@@ -1831,6 +1903,57 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			return;
 		}
 		if (result.stopReason === 'error') { this.addError(turn, result.error ?? 'The CLI agent failed.', 'retry'); }
+	}
+
+	private async onSubagentAction(m: Extract<WebviewMessageExt, { type: 'subagentAction' }>): Promise<void> {
+		if (m.chatId !== this.store.activeChatId || (m.action !== 'steer' && m.action !== 'cancel')) { return; }
+		const sc = await this.store.get(m.chatId);
+		const rt = this.runtime(m.chatId);
+		const control = rt.subagentControl;
+		const task = sc?.chat.subagents?.find(t => t.id === m.taskId && isActiveSubagent(t.status));
+		if (!control || !task) { return; }
+		const current = (): boolean => this.store.activeChatId === m.chatId && rt.subagentControl === control && !rt.abort?.signal.aborted;
+		try {
+			let notice: string | undefined;
+			if (m.action === 'steer') {
+				const text = (await vscode.window.showInputBox({ title: `Steer ${task.title}`, prompt: 'Send an instruction. Senpi may resume the subagent if it completes before delivery.', validateInput: v => v.trim().length > 32000 ? 'Use at most 32,000 characters.' : undefined }))?.trim();
+				if (!text || !current()) { return; }
+				notice = await control({ action: 'steer', taskId: task.id, text });
+			} else {
+				const confirmed = await vscode.window.showWarningMessage(`Cancel subagent “${task.title}”?`, { modal: true }, 'Cancel subagent');
+				if (confirmed !== 'Cancel subagent' || !current()) { return; }
+				notice = await control({ action: 'cancel', taskId: task.id });
+			}
+			if (notice) { void vscode.window.showInformationMessage(notice); }
+		} catch (error) {
+			void vscode.window.showWarningMessage(error instanceof Error ? error.message : 'Senpi could not complete the action.');
+		}
+	}
+
+	private cliTurnTools(turn: TurnState, { agent, files, rules, signal, checkpointId }: {
+		readonly agent: 'pi' | 'claude-code';
+		readonly files: string[];
+		readonly rules: Awaited<ReturnType<Services['context']['getRules']>>;
+		readonly signal: AbortSignal;
+		readonly checkpointId?: string;
+	}) {
+		const { sc } = turn;
+		const mode = sc.chat.mode;
+		const helpTool = mode === 'help' ? this.help.tool(() => this.store.activeChatId === sc.chat.id) : undefined;
+		let tools = helpTool ? { byName: new Map([[helpTool.schema.name, helpTool]]), schemas: [helpTool.schema] } : getToolSet(mode, this.services);
+		if (agent === 'claude-code' && !helpTool) {
+			// Keep Claude's own shell and file edit handlers. Expose capabilities only the editor can supply.
+			const schemas = tools.schemas.filter(t => ['codebase_search', 'read_lints', 'fetch_rules', 'todo_write'].includes(t.name));
+			const byName = new Map([...tools.byName].filter(([name]) => schemas.some(t => t.name === name)));
+			tools = { schemas, byName };
+		}
+		const env = buildEnv([], tools.byName.has('fetch_rules') ? rules.filter(r => r.agentRequested).map(r => ({ name: r.name, description: r.description ?? '' })) : []);
+		const system = helpTool ? buildHelpSystemPrompt({ os: env.os, date: env.date, setup: this.helpSetup(sc.chat.modelId) }, true) : buildSystemPrompt(mode, env);
+		return { system, hostTools: createCliToolHost({
+			services: this.services, chatId: sc.chat.id, mode, tools, signal, model: { supportsImages: true },
+			toolCtx: this.toolTurnContext(turn, files, signal, checkpointId), settings: this.toolTurnPolicy(turn),
+			hooks: { onToolPart: part => this.upsertTool(turn, part), requestApproval: part => this.requestApproval(turn, part) },
+		}) };
 	}
 
 	private async openFile(uri: string, range?: { startLine: number; endLine: number }): Promise<void> {

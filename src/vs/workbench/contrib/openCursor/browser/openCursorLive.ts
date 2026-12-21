@@ -5,9 +5,7 @@
 import { mainWindow } from '../../../../base/browser/window.js';
 import { decodeBase64 } from '../../../../base/common/buffer.js';
 import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
-import { localize } from '../../../../nls.js';
 import { CommandsRegistry, ICommandService } from '../../../../platform/commands/common/commands.js';
-import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 import { MicCaptureService } from '../../chat/browser/voiceClient/micCaptureService.js';
 
@@ -24,7 +22,7 @@ function voiceLevel(analyser: AnalyserNode | undefined, samples: Uint8Array<Arra
 	return Math.round(100 * Math.min(1, Math.max(0, rms - 0.01) * 5)) / 100;
 }
 
-// Webviews don't have media permission. Keep capture, consent and playback in
+// Webviews don't have media permission. Keep capture and playback in
 // the workbench, and the key and Gemini connection in the extension host.
 class LiveAudio {
 	private readonly resources = new DisposableStore();
@@ -156,29 +154,14 @@ class LiveAudio {
 
 let active: LiveAudio | undefined;
 
-CommandsRegistry.registerCommand('_openCursor.live.capture', async (accessor, id: string, confirmBeforeSend: boolean, readReplies: boolean) => {
+CommandsRegistry.registerCommand('_openCursor.live.capture', async (accessor, id: string) => {
 	if (active || typeof id !== 'string' || !id) { return false; }
 	const instantiation = accessor.get(IInstantiationService);
 	const commands = accessor.get(ICommandService);
-	const dialogs = accessor.get(IDialogService);
 	const call = active = new LiveAudio(id, commands);
 	let started = false;
 	try {
-		if (!await commands.executeCommand<boolean>('_openCursor.live.input', id)) { return false; }
-		const { confirmed } = await dialogs.confirm({
-			message: localize('openCursor.live.confirm', "Start Gemini Live?"),
-			detail: [
-				readReplies
-					? localize('openCursor.live.readReplies', "Google receives your microphone audio, voice task status and final replies so Gemini Live can read them aloud.")
-					: localize('openCursor.live.microphone', "Google receives your microphone audio and voice task status, but not Agent replies."),
-				confirmBeforeSend
-					? localize('openCursor.live.review', "You'll review each voice message before Gemini sends it to Agent in the current chat.")
-					: localize('openCursor.live.automatic', "When you ask Gemini to type in chat or do coding work, it sends your message directly to Agent without asking you first."),
-				localize('openCursor.live.end', "Use the controls above the chat input to mute, change playback speed or hang up. Switching or hiding this chat ends the call, not the Agent task."),
-			].join('\n\n'),
-			primaryButton: localize('openCursor.live.start', "Start Voice Chat"),
-		});
-		if (!confirmed || active !== call) { return false; }
+		if (!await commands.executeCommand<boolean>('_openCursor.live.input', id) || active !== call) { return false; }
 		started = await call.start(instantiation);
 		return started;
 	} finally {

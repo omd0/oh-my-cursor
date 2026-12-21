@@ -349,7 +349,12 @@ function toolResultText(content: unknown): string {
 
 
 export async function runClaude(o: RunOptions): Promise<RunResult> {
-	const watch = watchOutput(o.host);
+	const hostedNames = new Set(o.hostTools?.schemas.map(t => t.name));
+	const fromEditor = (part: ToolPart): boolean => part.name.startsWith('mcp_oc_') && hostedNames.has(part.name.slice('mcp_oc_'.length));
+	const watch = watchOutput({ ...o.host,
+		toolStart: part => { if (!fromEditor(part)) { o.host.toolStart(part); } },
+		toolUpdate: part => { if (!fromEditor(part)) { o.host.toolUpdate(part); } },
+	});
 	const host = watch.host;
 	const originals = new Map<string, string | undefined>();
 	const alwaysTools = new Set<string>();
@@ -358,6 +363,10 @@ export async function runClaude(o: RunOptions): Promise<RunResult> {
 
 	const handle = async (req: ApprovalRequest): Promise<ApprovalDecision> => {
 		const { toolName, input } = req;
+		if (toolName.startsWith('mcp__oc__') && hostedNames.has(toolName.slice('mcp__oc__'.length))) {
+			// The editor-side tool host still applies OpenCursor's mode and approval policy.
+			return { behavior: 'allow', updatedInput: input };
+		}
 		if (toolName === 'ExitPlanMode') {
 			const plan = str(input.plan);
 			if (plan) {
@@ -432,7 +441,7 @@ export async function runClaude(o: RunOptions): Promise<RunResult> {
 	args.push(...claudeModeArgs(o));
 	if (useServer) {
 		try {
-			broker = await ApprovalBroker.start(handle);
+			broker = await ApprovalBroker.start(handle, o.hostTools);
 		} catch {
 			broker = undefined;
 		}
@@ -443,7 +452,7 @@ export async function runClaude(o: RunOptions): Promise<RunResult> {
 				oc: {
 					command: process.execPath,
 					args: [o.permissionServerPath],
-					env: { ELECTRON_RUN_AS_NODE: '1', OC_PERM_SOCKET: broker.socketPath, OC_PERM_TOKEN: broker.token },
+					env: { ELECTRON_RUN_AS_NODE: '1', OC_PERM_SOCKET: broker.socketPath, OC_PERM_TOKEN: broker.token, OC_EDITOR_TOOLS: JSON.stringify(o.hostTools?.schemas ?? []) },
 				},
 			},
 		};

@@ -71,6 +71,31 @@
 			"category": "OpenCursor"
 		},
 		{
+			"command": "openCursor.gortex.graph",
+			"title": "Gortex: Open Graph in Browser",
+			"category": "OpenCursor"
+		},
+		{
+			"command": "openCursor.gortex.smartTrack",
+			"title": "Gortex: Smart Track",
+			"category": "OpenCursor"
+		},
+		{
+			"command": "openCursor.gortex.tracking",
+			"title": "Gortex: Manage Repository Tracking",
+			"category": "OpenCursor"
+		},
+		{
+			"command": "openCursor.gortex.setup",
+			"title": "Gortex: Install and Set Up",
+			"category": "OpenCursor"
+		},
+		{
+			"command": "openCursor.gortex.embeddings",
+			"title": "Gortex: Manage Embedding Models",
+			"category": "OpenCursor"
+		},
+		{
 			"command": "openCursor.index.rebuild",
 			"title": "Rebuild Codebase Index",
 			"category": "OpenCursor"
@@ -139,7 +164,13 @@
 			"openCursor.index.enabled": {
 				"type": "boolean",
 				"default": true,
-				"description": "Index the workspace for semantic codebase search. Without an embedding backend, search falls back to ripgrep keyword search."
+				"description": "Use the selected workspace index for codebase search. When disabled, search uses keywords."
+			},
+			"openCursor.index.backend": {
+				"type": "string",
+				"enum": ["builtin", "gortex"],
+				"default": "builtin",
+				"description": "Use OpenCursor embeddings or the local Gortex daemon's existing symbol index. Gortex requires no MCP server."
 			},
 			"openCursor.index.embeddingModel": {
 				"type": "string",

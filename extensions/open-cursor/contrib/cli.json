@@ -5,7 +5,7 @@
 			"openCursor.cli.enabled": {
 				"type": "boolean",
 				"default": true,
-				"markdownDescription": "Offer installed agent CLIs (Claude Code, Codex, Grok, Gemini CLI, OpenCode) in the model picker. They run on your own subscription."
+				"markdownDescription": "Offer installed agent CLIs (Claude Code, Codex, Grok, Gemini CLI, OpenCode, and Senpi) in the model picker. Each uses its own configured models and credentials."
 			},
 			"openCursor.cli.paths": {
 				"type": "object",
@@ -16,7 +16,8 @@
 					"codex": { "type": "string" },
 					"grok": { "type": "string" },
 					"gemini-cli": { "type": "string" },
-					"opencode": { "type": "string" }
+					"opencode": { "type": "string" },
+					"pi": { "type": "string" }
 				},
 				"additionalProperties": { "type": "string" }
 			},

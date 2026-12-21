@@ -1,11 +1,12 @@
-// Runs every *.test.ts here: bundles with esbuild, executes with node. Usage: node src/agent/test/run.mjs
+// Bundles and runs the *.test.ts files in the specified suite directory, or here by default.
+// Usage: node src/agent/test/run.mjs [webview/src/chat/test]
 import * as esbuild from 'esbuild';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const dir = import.meta.dirname;
+const dir = process.argv[2] ? path.resolve(process.argv[2]) : import.meta.dirname;
 const out = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-agent-test-'));
 let failed = 0;
 for (const f of fs.readdirSync(dir).filter(n => n.endsWith('.test.ts'))) {

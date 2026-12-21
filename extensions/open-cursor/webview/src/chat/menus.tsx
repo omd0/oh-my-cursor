@@ -132,6 +132,11 @@ const PERMISSIONS: readonly { readonly id: AutoRun; readonly label: string; read
 /** When the agent may run a command without asking. One setting for every chat; file edits never ask. */
 /** What a subscription CLI does with the levels below Full access, where it cannot pause for the user. */
 function cliPermissionNote(modelId: string, autoRun: AutoRun): string | undefined {
+	if (modelId.startsWith('cli:pi/')) {
+		return autoRun === 'always'
+			? 'Senpi subagents use Senpi permissions. Their edits may not appear in OpenCursor review.'
+			: 'OpenCursor tools use this permission setting. Starting Senpi subagents requires Full access.';
+	}
 	if (autoRun === 'always' || !modelId.startsWith('cli:')) { return undefined; }
 	const agent = modelId.slice(4, modelId.indexOf('/'));
 	if (agent === 'claude-code') { return undefined; }
@@ -193,7 +198,7 @@ const EFFORTS: readonly { readonly id: Effort; readonly label: string; readonly 
 ];
 
 /** CLIs that take a level from us; the others choose their own. */
-const EFFORT_AGENTS = new Set(['claude-code', 'codex', 'opencode']);
+const EFFORT_AGENTS = new Set(['claude-code', 'codex', 'opencode', 'pi']);
 
 /** Shown only for a model that can think, or a CLI that takes a level. One setting for every chat. */
 export function EffortMenu({ effort, model }: { readonly effort: Effort; readonly model: ModelOption | undefined }): ReactElement | null {
@@ -203,8 +208,9 @@ export function EffortMenu({ effort, model }: { readonly effort: Effort; readonl
 	const agent = model ? agentOf(model) : undefined;
 	if (!model || (agent ? !EFFORT_AGENTS.has(agent) : !model.effortLevels)) { return null; }
 	// a CLI, and some API models, cannot switch thinking off; their lowest level is Low
-	const options = agent || model.noOff ? EFFORTS.filter(e => e.id !== 'off') : EFFORTS;
-	const cur = options.find(e => e.id === effort) ?? ((agent || model.noOff) && effort === 'off' ? options.find(e => e.id === 'low')! : options[0]);
+	const noOff = (agent !== undefined && agent !== 'pi') || model.noOff;
+	const options = noOff ? EFFORTS.filter(e => e.id !== 'off') : EFFORTS;
+	const cur = options.find(e => e.id === effort) ?? (noOff && effort === 'off' ? options.find(e => e.id === 'low')! : options[0]);
 	return (
 		<div className="oc-menu-wrap" ref={ref}>
 			<button type="button" className={'oc-chip oc-effort-chip is-' + cur.id} onClick={() => setOpen(o => !o)} aria-haspopup="menu" aria-expanded={open} title={'Thinking effort: ' + cur.label}>
@@ -237,7 +243,7 @@ export function EffortMenu({ effort, model }: { readonly effort: Effort; readonl
 	);
 }
 
-const AGENT_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', 'gemini-cli': 'Gemini CLI', opencode: 'OpenCode' };
+const AGENT_NAMES: Record<string, string> = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', 'gemini-cli': 'Gemini CLI', opencode: 'OpenCode', pi: 'Pi (Senpi)' };
 const LOCAL = new Set(['ollama', 'lmstudio']);
 
 function agentOf(m: ModelOption): string | undefined {
@@ -286,7 +292,7 @@ function buildSections(models: readonly ModelOption[], query: string): Section[]
 		freeGroups.push({ key: 'get-local', rows: [{ kind: 'get-free', key: 'get-local', label: 'On this computer', detail: 'Private, works offline' }] });
 	}
 	if (freeGroups.length) { out.push({ title: 'Free', groups: freeGroups }); }
-	if (subs.length) { out.push({ title: 'Your subscriptions', groups: byGroup(subs, m => agentOf(m)!, k => AGENT_NAMES[k] ?? k) }); }
+	if (subs.length) { out.push({ title: 'CLI agents', groups: byGroup(subs, m => agentOf(m)!, k => AGENT_NAMES[k] ?? k) }); }
 	if (local.length) { out.push({ title: 'Local models', groups: byGroup(local, m => m.provider, providerLabel) }); }
 	if (api.length) { out.push({ title: 'API keys', groups: byGroup(api, m => m.provider, providerLabel) }); }
 	const missing = new Map<string, Row>();
@@ -349,7 +355,7 @@ export function ModelMenu({ models, modelId, onSelect, onConnect }: {
 	const label = current?.label ?? (modelId ? modelId.split('/').pop() : 'Choose model');
 	return (
 		<div className="oc-menu-wrap" ref={ref}>
-			<button type="button" className={'oc-chip oc-model-chip' + (current && !current.hasKey ? ' is-unready' : '')} onClick={() => setOpen(o => !o)} aria-haspopup="listbox" aria-expanded={open} title={current ? current.label + (agent ? ' (your subscription)' : ' (' + providerLabel(current.provider) + ')') : 'Choose a model'}>
+			<button type="button" className={'oc-chip oc-model-chip' + (current && !current.hasKey ? ' is-unready' : '')} onClick={() => setOpen(o => !o)} aria-haspopup="listbox" aria-expanded={open} title={current ? current.label + (agent ? ' (agent CLI)' : ' (' + providerLabel(current.provider) + ')') : 'Choose a model'}>
 				{current && !current.hasKey ? <Icon name="warning" size={11} /> : null}
 				<span className="oc-chip-text">{label}</span>
 				<Icon name="chevronDown" size={10} className="oc-chip-chev" />

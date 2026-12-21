@@ -38,7 +38,7 @@
 
 OpenCursor is a fork of [Code - OSS](https://github.com/microsoft/vscode) with an agent, Tab completion and inline editing built in. It is laid out the way Cursor is, so the habits carry over: Cmd+K edits in place, Cmd+L sends your selection to the agent, Tab finishes the line. Your VS Code extensions, themes and settings work as they always did.
 
-What sets it apart is who you pay. Point it at an API key, a model running on your machine, or the Claude Code, Codex, Grok or Gemini CLI you are already signed in to. Requests go straight from your computer to that provider.
+What sets it apart is who you pay. Point it at an API key, a model running on your machine, or a CLI such as Pi (Senpi), Claude Code, Codex, Grok or Gemini CLI. Requests go straight from your computer to that provider.
 
 ## Quick setup
 
@@ -120,6 +120,8 @@ Builds are not signed yet, so the first launch of a downloaded file needs one ex
 | API key | Anthropic, OpenAI, Google Gemini, OpenRouter, DeepSeek, xAI, Mistral, Groq, NVIDIA, Z.ai, SambaNova |
 
 A subscription runs the CLI you already use in the background, so you keep OpenCursor's chat, review and checkpoints while the work counts against your plan. With a free key connected, Free (auto) moves to another free model when one hits its limit. API keys stay in your system keychain.
+
+See [CLI agents](docs/open-cursor/CLI_AGENTS.md) for Pi (Senpi) setup and which editor tools each adapter can use.
 
 ### Codebase index
 

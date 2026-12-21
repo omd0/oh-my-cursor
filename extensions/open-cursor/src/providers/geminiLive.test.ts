@@ -31,6 +31,41 @@ function sessionWith(socket: Socket, events: Partial<GeminiLiveEvents> = {}): Ge
 	});
 }
 
+test('expiry waits for a safe checkpoint, preserves buffered microphone order and never replays tools', async t => {
+	const first = new Socket();
+	const next = new Socket();
+	const events: string[] = [];
+	const session = new GeminiLiveSession(first, {
+		onReady: () => events.push('ready'), onClosed: () => events.push('closed'),
+		onAudio: audio => events.push(audio), onInterrupted: () => events.push('interrupt'),
+		onCodingRequest: async prompt => { events.push(prompt); return 'submitted'; },
+	}, () => next);
+	t.after(() => session.dispose());
+	first.receive({ setupComplete: {} });
+	first.receive(codingCall('task'));
+	first.receive({ goAway: { timeLeft: '10s' } });
+	first.receive({ sessionResumptionUpdate: { resumable: true, newHandle: 'before-reply' } });
+	await Promise.resolve();
+	first.receive({ sessionResumptionUpdate: { resumable: false } });
+	assert.equal(first.readyState, 1);
+	assert.equal(first.sent.length, 1);
+	first.receive({ sessionResumptionUpdate: { resumable: true, newHandle: 'after-reply' } });
+	assert.equal(first.readyState, 3);
+	first.dispatchEvent(new Event('close'));
+	next.dispatchEvent(new Event('open'));
+	session.sendAudio('AQI=');
+	session.endAudio();
+	assert.equal(next.sent.length, 1);
+	assert.match(JSON.stringify(next.sent[0]), /"sessionResumption":\{"handle":"after-reply"\}/);
+	next.receive({ setupComplete: {} });
+	next.receive(codingCall('task'));
+	assert.deepEqual(next.sent.slice(1), [
+		{ realtimeInput: { audio: { mimeType: 'audio/pcm;rate=16000', data: 'AQI=' } } },
+		{ realtimeInput: { audioStreamEnd: true } },
+	]);
+	assert.deepEqual(events, ['ready', 'Add a unit test']);
+});
+
 function codingCall(id: string, name = 'send_to_open_cursor'): object {
 	return { toolCall: { functionCalls: [{ id, name, args: { prompt: 'Add a unit test' } }] } };
 }
@@ -101,6 +136,31 @@ test('only the declared coding tool reaches OpenCursor, and tool replies are cor
 	assert.deepEqual(socket.sent, [
 		{ toolResponse: { functionResponses: [{ id: 'unsupported', name: 'run_command', response: { status: 'unavailable' } }] } },
 		{ toolResponse: { functionResponses: [{ id: 'coding', name: 'send_to_open_cursor', response: { status: 'submitted' } }] } },
+	]);
+});
+
+test('Live routes corrections separately from queued work and rejects unknown delivery without sending', async t => {
+	const socket = new Socket();
+	const received: string[] = [];
+	const session = sessionWith(socket, { onCodingRequest: async (text, _signal, _progress, delivery) => {
+		received.push(`${delivery}:${text}`);
+		return delivery === 'steer' ? { status: 'steering', reply: Promise.resolve('Changed course') } : 'queued';
+	} });
+	t.after(() => session.dispose());
+	socket.receive({ setupComplete: {} });
+	const name = 'send_to_open_cursor';
+	socket.receive({ toolCall: { functionCalls: [
+		{ id: 'later', name, args: { prompt: 'Run tests', delivery: 'queue' } },
+		{ id: 'now', name, args: { prompt: 'Use CSS', delivery: 'steer' } },
+		{ id: 'bad', name, args: { prompt: 'Delete', delivery: 'force' } },
+	] } });
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(received, ['queue:Run tests', 'steer:Use CSS']);
+	assert.deepEqual(socket.sent, [
+		{ toolResponse: { functionResponses: [{ id: 'bad', name, response: { status: 'unavailable' } }] } },
+		{ toolResponse: { functionResponses: [{ id: 'later', name, response: { status: 'queued' } }] } },
+		{ toolResponse: { functionResponses: [{ id: 'now', name, response: { status: 'steering' }, willContinue: true }] } },
+		{ toolResponse: { functionResponses: [{ id: 'now', name, scheduling: 'WHEN_IDLE', response: { status: 'completed', reply: 'Changed course' } }] } },
 	]);
 });
 

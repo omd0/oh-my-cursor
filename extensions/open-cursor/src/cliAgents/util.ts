@@ -498,8 +498,8 @@ const RATE_LIMITED = new RegExp(
 export function friendlyError(agent: CliAgentId, text: string): string {
 	// CLIs color their errors for a terminal; the codes would show as junk in the chat
 	const raw = stripAnsi(text).trim();
-	const login = { 'claude-code': '`claude login`', codex: '`codex login`', grok: '`grok login`', 'gemini-cli': '`gemini` (and sign in)', opencode: '`opencode auth login`' }[agent];
-	const label = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', 'gemini-cli': 'Gemini CLI', opencode: 'OpenCode' }[agent];
+	const login = { 'claude-code': '`claude login`', codex: '`codex login`', grok: '`grok login`', 'gemini-cli': '`gemini` (and sign in)', opencode: '`opencode auth login`', pi: '`senpi` (then `/login`)' }[agent];
+	const label = { 'claude-code': 'Claude Code', codex: 'Codex', grok: 'Grok', 'gemini-cli': 'Gemini CLI', opencode: 'OpenCode', pi: 'Senpi' }[agent];
 	if (agent === 'gemini-cli' && /IneligibleTierError|no longer supported for Gemini Code Assist/i.test(raw)) {
 		return 'Google no longer lets Gemini CLI sign in with a personal Google account. Use a Gemini API key instead: save one under Settings > Models > Providers > Google Gemini (the key is free from Google AI Studio) and OpenCursor passes it to Gemini CLI, or set GEMINI_API_KEY in your environment.';
 	}

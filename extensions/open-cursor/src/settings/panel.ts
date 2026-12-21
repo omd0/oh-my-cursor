@@ -8,6 +8,8 @@ import * as vscode from 'vscode';
 import * as nodePath from 'node:path';
 import * as os from 'node:os';
 import type { Services } from '../services';
+import { registerGortexMenus } from '../indexing/gortexSetup';
+import { gortexConfigFile, modelLabel } from '../indexing/gortexModels';
 import type { ModelInfo } from '../providers/types';
 import { cliHint, installCommand } from '../shared/cliHints';
 import { isAllowedExternalUrl } from '../shared/externalLink';
@@ -57,6 +59,7 @@ function readConfig(): ConfigValues {
 }
 
 function isValid(key: ConfigKey, value: unknown): boolean {
+	if (key === 'index.backend') { return value === 'builtin' || value === 'gortex'; }
 	const def = CONFIG_DEFAULTS[key];
 	if (Array.isArray(def)) {
 		return Array.isArray(value) && (key === 'models.custom' || value.every(v => typeof v === 'string'));
@@ -136,6 +139,8 @@ class SettingsPanel implements vscode.Disposable {
 
 	constructor(private readonly ctx: vscode.ExtensionContext, private readonly services: Services) {
 		const push = () => this.schedulePush();
+		const config = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(nodePath.dirname(gortexConfigFile)), 'config.yaml'));
+		this.disposables.push(config, config.onDidChange(push), config.onDidCreate(push), config.onDidDelete(push));
 		this.disposables.push(
 			services.registry.onDidChangeModels(push),
 			services.mcp.onDidChange(push),
@@ -258,6 +263,7 @@ class SettingsPanel implements vscode.Disposable {
 				id: a.id,
 				label: a.label,
 				installed: !!a.binaryPath,
+				models: a.models,
 				binaryPath: a.binaryPath,
 				version: a.version,
 				loggedIn: a.loggedIn,
@@ -273,6 +279,7 @@ class SettingsPanel implements vscode.Disposable {
 			cli: cliRows,
 			mcp: mcp.getServers().map(s => ({ name: s.name, status: s.status, error: s.error, toolCount: s.toolCount, source: s.source, transport: s.transport })),
 			index: index.getStatus(),
+			gortexModel: await modelLabel(),
 			rules: await listRules(),
 			commands,
 			hasWorkspace: (vscode.workspace.workspaceFolders?.length ?? 0) > 0,
@@ -365,6 +372,17 @@ class SettingsPanel implements vscode.Disposable {
 			}
 			case 'setModelEnabled': {
 				const config = readConfig();
+				if (m.id.startsWith('cli:')) {
+					const hidden = new Set(config['models.hiddenCli']);
+					if (m.enabled) { hidden.delete(m.id); } else { hidden.add(m.id); }
+					await this.setConfig('models.hiddenCli', [...hidden]);
+					if (!m.enabled) {
+						for (const key of ['models.default', 'models.inline', 'models.tab'] as const) {
+							if (config[key] === m.id) { await this.setConfig(key, ''); }
+						}
+					}
+					return;
+				}
 				const all = await this.allModels(config);
 				const ids = all.map(x => x.id);
 				const current = config['models.enabled'];
@@ -375,7 +393,10 @@ class SettingsPanel implements vscode.Disposable {
 				return;
 			}
 			case 'refreshModels':
-				await registry.refreshModels().catch(e => this.toast('error', (e as Error).message));
+				await Promise.all([
+					registry.refreshModels().catch(e => this.toast('error', (e as Error).message)),
+					cli.refresh().catch(() => []),
+				]);
 				this.schedulePush();
 				return;
 			case 'refreshCli':
@@ -390,6 +411,24 @@ class SettingsPanel implements vscode.Disposable {
 				return;
 			case 'mcpOpenConfig':
 				await mcp.openConfig(m.scope).catch(e => this.toast('error', (e as Error).message));
+				return;
+			case 'gortexGraph':
+				await vscode.commands.executeCommand('openCursor.gortex.graph');
+				return;
+			case 'gortexDeleteIndex':
+				await vscode.commands.executeCommand('openCursor.gortex.deleteIndex');
+				return;
+			case 'gortexTracking':
+				await vscode.commands.executeCommand('openCursor.gortex.tracking');
+				return;
+			case 'gortexSmartTrack':
+				await vscode.commands.executeCommand('openCursor.gortex.smartTrack');
+				return;
+			case 'gortexSetup':
+				await vscode.commands.executeCommand('openCursor.gortex.setup');
+				return;
+			case 'gortexEmbeddings':
+				await vscode.commands.executeCommand('openCursor.gortex.embeddings');
 				return;
 			case 'indexRebuild':
 				void index.rebuild().catch(e => this.toast('error', (e as Error).message));
@@ -422,6 +461,7 @@ class SettingsPanel implements vscode.Disposable {
 }
 
 export function registerSettings(ctx: vscode.ExtensionContext, services: Services): void {
+	registerGortexMenus(ctx, services);
 	const panel = new SettingsPanel(ctx, services);
 	const valid = new Set<string>(SECTIONS.map(s => s.id));
 	ctx.subscriptions.push(

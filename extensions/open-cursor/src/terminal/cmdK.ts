@@ -6,7 +6,7 @@
 import * as os from 'os';
 import * as vscode from 'vscode';
 import type { Services } from '../services';
-import { collectText, pickInlineModel } from '../inline/oneshot';
+import { collectText, pickEditorModel } from '../inline/oneshot';
 import { scrub } from '../report/scrub';
 import { OutputBuffer, TERMINAL_SYSTEM, buildTerminalPrompt, cleanCommand } from './logic';
 
@@ -50,7 +50,7 @@ export function registerTerminalCmdK(ctx: vscode.ExtensionContext, services: Ser
 			ignoreFocusOut: true,
 		});
 		if (!request?.trim()) { void terminal.show(false); return; }
-		const model = pickInlineModel(services);
+		const model = await pickEditorModel(services, 'inline');
 		if (!model) { void vscode.window.showErrorMessage('OpenCursor: no model available. Add an API key or start a local model.'); return; }
 		const user = buildTerminalPrompt(request, {
 			os: `${process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'Linux'} ${os.release()} (${process.arch})`,

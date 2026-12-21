@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import type { Services } from '../services';
 import { FenceParser } from './fence';
 import { holdSaves } from '../edits/fileOps';
-import { pickInlineModel } from './oneshot';
+import { listCliTextModels, pickEditorModel, streamEditorText } from './oneshot';
 import { INLINE_SYSTEM, buildInlinePrompt, computeRegion, type Region, type Sel } from './region';
 
 export interface InlineSubmitArgs {
@@ -101,8 +101,8 @@ export function registerInlineEdit(ctx: vscode.ExtensionContext, services: Servi
 		const uri = vscode.Uri.parse(args.uri);
 		const doc = await vscode.workspace.openTextDocument(uri);
 		const eol = eolOf(doc);
-		const model = pickInlineModel(services, args.modelId);
-		if (!model) { return void await status(args.sessionId, 'error', 'No model available for inline edits. Add an API key or start a local model.'); }
+		const model = await pickEditorModel(services, 'inline', args.modelId);
+		if (!model) { return void await status(args.sessionId, 'error', 'No model available for inline edits. Check the selected model and its provider or CLI in OpenCursor settings.'); }
 
 		let s = sessions.get(args.sessionId);
 		s?.abort?.abort();
@@ -164,12 +164,10 @@ export function registerInlineEdit(ctx: vscode.ExtensionContext, services: Servi
 		const maxTokens = Math.min(model.maxOutputTokens || 8192, Math.max(1024, Math.ceil(region.selected.length / 2.5) * 2 + 1024));
 
 		try {
-			for await (const ev of services.registry.stream({
-				model, system: INLINE_SYSTEM, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }],
-				maxTokens, temperature: 0.2, thinking: false, signal: ac.signal,
+			for await (const chunk of streamEditorText(services, {
+				model, system: INLINE_SYSTEM, user: prompt, maxTokens, temperature: 0.2, signal: ac.signal,
 			})) {
-				if (ev.type === 'text') { parser.push(ev.text); }
-				if (ev.type === 'done' && ev.stopReason === 'error') { throw new Error('The model stopped with an error.'); }
+				parser.push(chunk);
 			}
 			clearInterval(timer);
 			if (ac.signal.aborted) { await applying; if (lost) { await status(args.sessionId, 'error', 'File changed during edit'); } return; }
@@ -280,6 +278,12 @@ export function registerInlineEdit(ctx: vscode.ExtensionContext, services: Servi
 	}
 
 	ctx.subscriptions.push(
+		vscode.commands.registerCommand('openCursor.models.list', async () => {
+			const [native, cli] = await Promise.all([services.registry.listOptions(), listCliTextModels(services)]);
+			return [...cli.map(({ id, label }) => ({ id, label, hasKey: true })), ...native];
+		}),
+		vscode.commands.registerCommand('openCursor.models.getDefault', async (purpose: 'chat' | 'inline' | 'tab' = 'chat') =>
+			(purpose === 'chat' ? services.registry.getDefaultModel(purpose) : await pickEditorModel(services, purpose))?.id ?? ''),
 		vscode.commands.registerCommand('openCursor.inline.submit', (a: InlineSubmitArgs) => submit(a)),
 		vscode.commands.registerCommand('openCursor.inline.cancel', (id: string) => cancel(id)),
 		vscode.commands.registerCommand('openCursor.inline.accept', (id: string) => accept(id)),

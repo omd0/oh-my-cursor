@@ -98,6 +98,19 @@ export interface TodoItem {
 	readonly status: 'pending' | 'in_progress' | 'completed' | 'cancelled';
 }
 
+export type SubagentStatus = 'pending' | 'running' | 'paused' | 'completed' | 'error' | 'cancelled' | 'interrupted' | 'lost' | 'unknown';
+
+export interface SubagentTask {
+	readonly id: string;
+	readonly title: string;
+	readonly status: SubagentStatus;
+	readonly result?: string;
+}
+
+export function isActiveSubagent(status: SubagentStatus): boolean {
+	return status === 'pending' || status === 'running';
+}
+
 export interface Chat {
 	readonly id: string;
 	readonly title: string;
@@ -107,6 +120,9 @@ export interface Chat {
 	readonly updatedAt: number;
 	readonly messages: ChatMessage[];
 	readonly todos: TodoItem[];
+	readonly subagents?: readonly SubagentTask[];
+	/** Live control is supplied by the host and never persisted. */
+	readonly subagentsLive?: boolean;
 	readonly status: 'idle' | 'running' | 'awaiting-approval' | 'error';
 	/** Messages the user typed while the agent was running; sent in order after the turn. */
 	readonly queued: { id: string; text: string; context: ContextItem[] }[];
@@ -180,7 +196,7 @@ export type HostMessage =
 	| { readonly type: 'pendingEdits'; readonly files: PendingFileEdit[] }
 	| { readonly type: 'mentionResults'; readonly requestId: number; readonly items: ContextItem[] }
 	/** Adds a context pill to the composer (Cmd+L), optionally in a new chat. */
-	| { readonly type: 'addContext'; readonly item: ContextItem; readonly newChat?: boolean }
+	| { readonly type: 'addContext'; readonly chatId?: string; readonly item: ContextItem; readonly newChat?: boolean }
 	| { readonly type: 'focusInput'; readonly text?: string }
 	| { readonly type: 'showHistory' };
 
@@ -191,7 +207,7 @@ export type WebviewMessage =
 	/** Edits an earlier user message and resends from there; reverts the checkpoint first if `revert`. */
 	| { readonly type: 'resend'; readonly chatId: string; readonly messageId: string; readonly text: string; readonly context: ContextItem[]; readonly revert: boolean; readonly modelId?: string }
 	| { readonly type: 'stop'; readonly chatId: string }
-	| { readonly type: 'queue'; readonly chatId: string; readonly text: string; readonly context: ContextItem[] }
+	| { readonly type: 'queue' | 'steer'; readonly chatId: string; readonly text: string; readonly context: ContextItem[] }
 	| { readonly type: 'unqueue'; readonly chatId: string; readonly queuedId: string }
 	| { readonly type: 'newChat' }
 	| { readonly type: 'openChat'; readonly chatId: string }
@@ -315,6 +331,7 @@ export interface AgentStatus {
 export type WebviewMessageExt =
 	| WebviewMessage
 	| LiveControl
+	| { readonly type: 'subagentAction'; readonly chatId: string; readonly taskId: string; readonly action: 'steer' | 'cancel' }
 	| { readonly type: 'requestSlashCommands' }
 	| { readonly type: 'requestActiveEditor' }
 	/** Start screen actions that hand off to the workbench. */

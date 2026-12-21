@@ -1,6 +1,7 @@
 // Bundles and runs a test entry with esbuild (plain node, no vscode). Usage:
 //   node test/run.mjs            replay fixtures (default)
 //   node test/run.mjs live ...   one real turn, see live.ts
+//   node test/run.mjs text       exercise the editor subprocess protocol
 import { build } from 'esbuild';
 import { spawnSync } from 'child_process';
 import * as fs from 'fs';
@@ -10,9 +11,9 @@ import { fileURLToPath } from 'url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const [first, ...rest] = process.argv.slice(2);
-const live = first === 'live';
+const live = first === 'live' || first === 'pi-live';
 const out = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-cli-test-'));
-const entry = path.join(here, live ? 'live.ts' : 'replay.ts');
+const entry = path.join(here, first === 'text' ? 'text.test.ts' : first === 'pi-live' ? 'piLive.ts' : live ? 'live.ts' : 'replay.ts');
 const outfile = path.join(out, 'entry.js');
 await build({ entryPoints: [entry], outfile, bundle: true, platform: 'node', format: 'cjs', target: 'node20', logLevel: 'error' });
 await build({ entryPoints: [path.join(here, '..', 'permissionServer.ts')], outfile: path.join(out, 'permissionServer.js'), bundle: true, platform: 'node', format: 'cjs', target: 'node20', logLevel: 'error' });

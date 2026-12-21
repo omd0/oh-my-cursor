@@ -464,8 +464,6 @@ export function createProviderRegistry(ctx: vscode.ExtensionContext): IProviderR
 	const reg = new ProviderRegistry(ctx);
 	ctx.subscriptions.push(
 		reg,
-		vscode.commands.registerCommand('openCursor.models.list', () => reg.listOptions()),
-		vscode.commands.registerCommand('openCursor.models.getDefault', (purpose: 'chat' | 'inline' | 'tab' = 'chat') => reg.getDefaultModel(purpose)?.id ?? ''),
 		vscode.commands.registerCommand('openCursor.providers.setKey', (provider?: ProviderId, key?: string) => reg.promptSetKey(provider, key)),
 		vscode.commands.registerCommand('openCursor.providers.verify', (provider?: ProviderId) => reg.verifyCommand(provider)),
 	);

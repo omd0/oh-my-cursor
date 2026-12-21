@@ -88,6 +88,19 @@ test('read-only terminal tool refuses a bad command before the runner is reached
 
 const env: PromptEnv = { os: 'darwin', workspaceFolders: ['/w'], openFiles: [], date: 'today', rules: [], agentRules: [] };
 
+test('native prompts route only to available Gortex tools in writable modes', () => {
+	const toolNames = new Set(['mcp_gortex_explore', 'mcp_gortex_change', 'mcp_other_read']);
+	for (const mode of ['agent', 'debug'] as const) {
+		const prompt = buildSystemPrompt(mode, { ...env, toolNames });
+		assert.ok(prompt.includes('mcp_gortex_explore') && prompt.includes('mcp_gortex_change'));
+		assert.ok(!prompt.includes('mcp_gortex_read'));
+		assert.strictEqual(buildSystemPrompt(mode, { ...env, toolNames: new Set(['mcp_other_read']) }), buildSystemPrompt(mode, env));
+	}
+	for (const mode of ['ask', 'plan', 'help'] as const) {
+		assert.strictEqual(buildSystemPrompt(mode, { ...env, toolNames }), buildSystemPrompt(mode, env));
+	}
+});
+
 test('prompts: each mode says what it enforces', () => {
 	const agent = buildSystemPrompt('agent', env), plan = buildSystemPrompt('plan', env), ask = buildSystemPrompt('ask', env), debug = buildSystemPrompt('debug', env);
 	assert.ok(/read_lints/.test(agent) && /todo_write/.test(agent) && /verify/i.test(agent));

@@ -22,6 +22,10 @@
 				"type": "array", "items": { "type": "string" }, "default": [],
 				"markdownDescription": "Model ids shown in the picker. Empty shows every available model."
 			},
+			"openCursor.models.hiddenCli": {
+				"type": "array", "items": { "type": "string" }, "default": [],
+				"markdownDescription": "Agent CLI model IDs hidden from OpenCursor model pickers."
+			},
 			"openCursor.models.custom": {
 				"type": "array", "default": [],
 				"markdownDescription": "Extra models. `provider` is one of anthropic, openai, google, openrouter, deepseek, xai, mistral, groq, ollama, lmstudio, custom.",

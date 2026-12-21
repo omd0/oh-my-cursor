@@ -5,7 +5,7 @@
 
 import * as vscode from 'vscode';
 import type { Services } from '../services';
-import type { ModelInfo } from '../providers/types';
+import { pickEditorModel, streamEditorText } from '../inline/oneshot';
 import {
 	CHAT_TAB_SYSTEM, CompletionCache, NEXT_EDIT_SYSTEM, buildChatTabPrompt, buildHeader, buildNextEditPrompt,
 	extractWindow, indentOf, numberLines, parseNextEdit, postProcess, restOfLineAllowsTab,
@@ -109,8 +109,6 @@ export function registerTab(ctx: vscode.ExtensionContext, services: Services): v
 		return snippets;
 	}
 
-	function tabModel(): ModelInfo | undefined { return services.registry.getDefaultModel('tab'); }
-
 	const provider: vscode.InlineCompletionItemProvider = {
 		onDidChange: changeEmitter.event,
 
@@ -136,7 +134,9 @@ export function registerTab(ctx: vscode.ExtensionContext, services: Services): v
 			const suffixAll = raw0.slice(rawOffset).replace(/\r\n/g, '\n');
 			const text = prefixAll + suffixAll;
 			const offset = prefixAll.length;
-			const fileKey = doc.uri.toString();
+			const model = await pickEditorModel(services, 'tab');
+			if (!model || token.isCancellationRequested) { return undefined; }
+			const fileKey = `${model.id}\0${doc.uri.toString()}`;
 
 			const cached = cache.get(fileKey, prefixAll, suffixAll);
 			if (cached) {
@@ -151,12 +151,9 @@ export function registerTab(ctx: vscode.ExtensionContext, services: Services): v
 				if (ne) { return ne; }
 			}
 
-			const debounce = Math.max(0, c.get<number>('debounceMs', 75));
+			const debounce = Math.max(automatic && 'agent' in model ? 400 : 0, c.get<number>('debounceMs', 75));
 			if (debounce > 0 && !(await sleep(debounce, token))) { return undefined; }
 			if (token.isCancellationRequested) { return undefined; }
-
-			const model = tabModel();
-			if (!model) { return undefined; }
 
 			current?.abort();
 			const ac = new AbortController();
@@ -172,13 +169,14 @@ export function registerTab(ctx: vscode.ExtensionContext, services: Services): v
 				const maxTokens = Math.min(512, Math.max(32, maxLines * 24));
 				let raw = '';
 				let ttft: number | undefined;
-				let result = '';
+				let stopped = false;
 				const finishRaw = (final: boolean) => postProcess(raw, { maxLines, baseIndent, midLine, final, linePrefix, suffix: suffixAll });
 				const consume = (chunk: string): boolean => {
 					if (ttft === undefined) { ttft = performance.now() - t0; }
 					raw += chunk;
 					const r = finishRaw(false);
-					return r.stopped;
+					stopped = r.stopped;
+					return stopped;
 				};
 				if (model.supportsFim) {
 					const stream = services.registry.fim({
@@ -190,18 +188,15 @@ export function registerTab(ctx: vscode.ExtensionContext, services: Services): v
 					}
 				} else {
 					const user = buildChatTabPrompt(header, win.prefix, win.suffix);
-					const stream = services.registry.stream({
-						model, system: CHAT_TAB_SYSTEM, messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
-						maxTokens, temperature: 0, thinking: false, signal: ac.signal,
-					});
-					for await (const ev of stream) {
+					for await (const chunk of streamEditorText(services, {
+						model, system: CHAT_TAB_SYSTEM, user, maxTokens, temperature: 0, signal: ac.signal, timeoutMs: 12_000,
+					})) {
 						if (token.isCancellationRequested) { return undefined; }
-						if (ev.type === 'text' && consume(ev.text)) { ac.abort(); break; }
-						if (ev.type === 'done') { break; }
+						if (consume(chunk)) { ac.abort(); break; }
 					}
 				}
-				if (token.isCancellationRequested) { return undefined; }
-				result = finishRaw(true).text;
+				if (token.isCancellationRequested || (ac.signal.aborted && !stopped)) { return undefined; }
+				const result = finishRaw(true).text;
 				log.record(model.supportsFim ? 'fim' : 'chat', model.id, ttft, performance.now() - t0, result.length);
 				if (!result.trim()) { return undefined; }
 				cache.put(fileKey, prefixAll, suffixAll, result);
@@ -227,8 +222,9 @@ export function registerTab(ctx: vscode.ExtensionContext, services: Services): v
 
 	// needs the proposed inlineCompletionsAdditions API
 	async function predictNextEdit(doc: vscode.TextDocument, pos: vscode.Position, token: vscode.CancellationToken): Promise<vscode.InlineCompletionItem[] | undefined> {
-		const model = services.registry.getDefaultModel('inline');
-		if (!model || !lastEditDiff || doc.lineCount > 4000) { return undefined; }
+		if (!lastEditDiff || doc.lineCount > 4000) { return undefined; }
+		const model = await pickEditorModel(services, 'inline');
+		if (!model || token.isCancellationRequested) { return undefined; }
 		const ac = new AbortController();
 		const sub = token.onCancellationRequested(() => ac.abort());
 		const t0 = performance.now();
@@ -238,8 +234,8 @@ export function registerTab(ctx: vscode.ExtensionContext, services: Services): v
 			const body = doc.getText(new vscode.Range(from, 0, to, doc.lineAt(to).text.length));
 			const prompt = buildNextEditPrompt(vscode.workspace.asRelativePath(doc.uri, false), numberLines(body, from + 1), lastEditDiff, pos.line + 1);
 			let raw = '';
-			for await (const ev of services.registry.stream({ model, system: NEXT_EDIT_SYSTEM, messages: [{ role: 'user', content: [{ type: 'text', text: prompt }] }], maxTokens: 600, temperature: 0, thinking: false, signal: ac.signal })) {
-				if (ev.type === 'text') { raw += ev.text; }
+			for await (const chunk of streamEditorText(services, { model, system: NEXT_EDIT_SYSTEM, user: prompt, maxTokens: 600, temperature: 0, signal: ac.signal, timeoutMs: 12_000 })) {
+				raw += chunk;
 			}
 			log.record('next-edit', model.id, undefined, performance.now() - t0, raw.length);
 			const ne = parseNextEdit(raw, doc.lineCount);
@@ -269,9 +265,12 @@ export function registerTab(ctx: vscode.ExtensionContext, services: Services): v
 
 	const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
 	item.command = 'openCursor.tab.toggle';
-	function refresh(): void {
+	let refreshVersion = 0;
+	async function refresh(): Promise<void> {
+		const version = ++refreshVersion;
 		const on = cfg().get<boolean>('enabled', true);
-		const m = tabModel();
+		const m = on ? await pickEditorModel(services, 'tab') : undefined;
+		if (version !== refreshVersion) { return; }
 		item.text = on ? '$(sparkle) Tab' : '$(circle-slash) Tab';
 		item.tooltip = new vscode.MarkdownString(on
 			? `OpenCursor Tab is **on**${m ? ` (${m.label || m.id})` : ' (no model available)'}. Click to turn off.`
@@ -279,13 +278,16 @@ export function registerTab(ctx: vscode.ExtensionContext, services: Services): v
 		item.backgroundColor = on && !m ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
 		item.show();
 	}
-	refresh();
+	void refresh();
 	ctx.subscriptions.push(
 		item,
-		services.registry.onDidChangeModels(refresh),
+		services.registry.onDidChangeModels(() => { void refresh(); }),
+		services.cli.onDidChange(() => { void refresh(); }),
 		vscode.workspace.onDidChangeConfiguration(e => {
-			if (e.affectsConfiguration(CFG) || e.affectsConfiguration('openCursor.models')) { refresh(); }
-			if (e.affectsConfiguration(CFG + '.enabled')) { current?.abort(); }
+			if (e.affectsConfiguration(CFG) || e.affectsConfiguration('openCursor.models') || e.affectsConfiguration('openCursor.cli')) {
+				current?.abort();
+				void refresh();
+			}
 		}),
 		vscode.commands.registerCommand('openCursor.tab.toggle', async () => {
 			const on = cfg().get<boolean>('enabled', true);

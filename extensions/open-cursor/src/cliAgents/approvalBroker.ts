@@ -10,6 +10,7 @@ import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import { LineSplitter, parseJson, rec, str } from './util';
+import type { CliToolHost } from './types';
 
 export interface ApprovalRequest {
 	readonly toolName: string;
@@ -26,7 +27,7 @@ export class ApprovalBroker {
 	private readonly server: net.Server;
 	private readonly sockets = new Set<net.Socket>();
 
-	private constructor(socketPath: string, token: string, handler: (r: ApprovalRequest) => Promise<ApprovalDecision>) {
+	private constructor(socketPath: string, token: string, handler: (r: ApprovalRequest) => Promise<ApprovalDecision>, tools?: CliToolHost) {
 		this.socketPath = socketPath;
 		this.token = token;
 		this.server = net.createServer(sock => {
@@ -47,6 +48,19 @@ export class ApprovalBroker {
 					return;
 				}
 				const id = msg.id;
+				if (msg.operation === 'execute') {
+					const name = str(msg.tool_name);
+					const args = rec(msg.input);
+					const callId = str(msg.tool_use_id);
+					const result = tools && name && callId && args && tools.schemas.some(t => t.name === name)
+						? tools.execute({ name, id: callId, args })
+						: Promise.resolve({ text: '', error: 'OpenCursor does not expose that tool in this mode.' });
+					void result.then(
+						r => sock.writable && sock.write(JSON.stringify({ id, ...r }) + '\n'),
+						e => sock.writable && sock.write(JSON.stringify({ id, error: e instanceof Error ? e.message : 'OpenCursor tool failed.' }) + '\n'),
+					);
+					return;
+				}
 				const req: ApprovalRequest = { toolName: str(msg.tool_name) ?? '', input: rec(msg.input) ?? {}, toolUseId: str(msg.tool_use_id) };
 				handler(req).then(
 					d => sock.writable && sock.write(JSON.stringify({ id, ...d }) + '\n'),
@@ -59,10 +73,10 @@ export class ApprovalBroker {
 		});
 	}
 
-	static async start(handler: (r: ApprovalRequest) => Promise<ApprovalDecision>): Promise<ApprovalBroker> {
+	static async start(handler: (r: ApprovalRequest) => Promise<ApprovalDecision>, tools?: CliToolHost): Promise<ApprovalBroker> {
 		const id = crypto.randomBytes(6).toString('hex');
 		const p = process.platform === 'win32' ? `\\\\.\\pipe\\oc-perm-${id}` : path.join(os.tmpdir(), `oc-perm-${id}.sock`);
-		const b = new ApprovalBroker(p, crypto.randomBytes(16).toString('hex'), handler);
+		const b = new ApprovalBroker(p, crypto.randomBytes(16).toString('hex'), handler, tools);
 		await new Promise<void>((resolve, reject) => {
 			b.server.once('error', reject);
 			b.server.listen(p, () => {
