@@ -140,7 +140,7 @@ export function toolIcon(name: string): IconName {
 	if (name === 'glob_file_search' || name === 'grep' || name === 'codebase_search') { return 'search'; }
 	if (name === 'edit_file' || name === 'write_file') { return 'pencil'; }
 	if (name === 'delete_file') { return 'trash'; }
-	if (name === 'run_terminal_cmd') { return 'terminal'; }
+	if (['run_terminal_cmd', 'bash', 'bash_output', 'bash_input', 'bash_resize', 'kill_bash'].includes(name)) { return 'terminal'; }
 	if (name === 'read_lints') { return 'warning'; }
 	if (name === 'todo_write') { return 'todos'; }
 	if (name === 'fetch_url' || name === 'web_search') { return 'globe'; }
@@ -206,9 +206,12 @@ const EditRow = memo(function EditRow({ part }: { readonly part: ToolPart }): Re
 });
 
 const ToolRow = memo(function ToolRow({ part }: { readonly part: ToolPart }): ReactElement {
-	const hasBody = !!part.output && part.output.trim().length > 0;
+	const source = part.name === 'eval' ? part.args?.code : part.command?.text ?? part.args?.command;
+	const input = typeof source === 'string' && source.trim() ? source : undefined;
+	const output = part.output?.trim() ? part.output : undefined;
+	const hasBody = !!(input || output);
 	const [userOpen, setUserOpen] = useState<boolean | undefined>(undefined);
-	const autoOpen = part.status === 'running' && hasBody;
+	const autoOpen = part.name === 'eval' ? isActive(part.status) : part.status === 'running' && !!output;
 	const open = hasBody && (userOpen ?? autoOpen);
 	const { verb, rest } = splitTitle(part.title);
 	const active = isActive(part.status);
@@ -225,7 +228,8 @@ const ToolRow = memo(function ToolRow({ part }: { readonly part: ToolPart }): Re
 				<StatusTail part={part} />
 				{hasBody ? <Chevron open={open} /> : null}
 			</button>
-			{open ? <pre className="oc-tool-out">{part.output!.length > 6000 ? part.output!.slice(-6000) : part.output}</pre> : null}
+			{open && input ? <pre className="oc-tool-out" aria-label={part.name === 'eval' ? 'Code' : 'Command'}>{input}</pre> : null}
+			{open && output ? <pre className="oc-tool-out" aria-label="Output">{output.slice(-6000)}</pre> : null}
 		</div>
 	);
 });

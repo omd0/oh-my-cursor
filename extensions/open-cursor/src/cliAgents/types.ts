@@ -26,7 +26,10 @@ export interface TurnHost {
 	usage(u: { inputTokens: number; outputTokens: number }): void;
 }
 
+export type LiveSteer = (message: string, images: readonly { mediaType: string; data: string }[]) => Promise<void>;
+
 export interface CliToolHost {
+	setSteer?(send: LiveSteer | undefined): void;
 	readonly schemas: readonly ToolSchema[];
 	execute(call: { readonly id: string; readonly name: string; readonly args: Record<string, unknown> }): Promise<{
 		readonly text: string;

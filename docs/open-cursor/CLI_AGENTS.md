@@ -8,7 +8,13 @@ OpenCursor discovers `senpi` on the login shell's PATH. If it isn't found, set `
 
 Select **Pi (Senpi): Default** to use the model already selected in Senpi. Models visible through the local Senpi discovery session also appear individually in the picker. If a provider is missing, run `senpi` in a terminal and configure it there; OpenCursor does not copy credentials between providers.
 
-The model's tool calls run in OpenCursor. Agent, Plan, Debug, Ask and Help use their OpenCursor tool sets. File edits go through edit review and checkpoints, commands go through OpenCursor's approval policy, and editor diagnostics, to-dos, rules and configured MCP tools are available where the mode allows them. Clicking Stop cancels the attached turn. Reopening a chat resumes the underlying Senpi session when it is still available.
+Agent, Plan, Debug, Ask and Help use their OpenCursor tool sets. Editor-hosted file edits go through edit review and checkpoints, commands go through OpenCursor's approval policy, and editor diagnostics, to-dos, rules and configured MCP tools are available where the mode allows them. Clicking Stop cancels the attached turn. Reopening a chat resumes the underlying Senpi session when it is still available.
+
+### Native eval and terminal tools
+
+In **Agent** and **Debug** with **Full access**, OpenCursor also exposes the `eval` and terminal session tools installed by Senpi. Their calls appear in chat as tool rows: expand one to see its code or command and text output. On Senpi builds where `bash` is eval-only, shell commands run through `eval`; OpenCursor's own terminal tool is still available.
+
+Native code and shell commands run under Senpi's policy and are not guaranteed to produce OpenCursor edit-review entries or checkpoints. These native tools aren't available with approval-based access or in Plan, Ask, and Help.
 
 ### Subagents
 

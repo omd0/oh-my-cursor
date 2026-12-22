@@ -8,6 +8,8 @@ import type { PiRpc } from './piRpc';
 import { rec, str } from './util';
 
 export const SENPI_TASK_TOOLS = ['task', 'task_output', 'task_send', 'task_cancel'] as const;
+export const SENPI_EXECUTION_TOOLS = ['eval', 'bash', 'bash_output', 'bash_input', 'bash_resize', 'kill_bash'] as const;
+export const SENPI_NATIVE_TOOLS = [...SENPI_TASK_TOOLS, ...SENPI_EXECUTION_TOOLS];
 const STATUSES: readonly SubagentStatus[] = ['pending', 'running', 'paused', 'completed', 'error', 'cancelled', 'interrupted', 'lost'];
 
 export type SubagentCommand =

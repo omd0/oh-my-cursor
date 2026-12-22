@@ -74,6 +74,7 @@ interface Runtime {
 	running: boolean;
 	voiceTask?: VoiceTask;
 	pendingSteer?: SendRequest;
+	piSteer?: (request: SendRequest) => void;
 	subagentControl?: SubagentControl;
 	abort?: AbortController;
 	approvals: Map<string, (d: Decision) => void>;
@@ -1240,6 +1241,10 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 	// only once the previous turn has released its tools and finished its transcript.
 	private steer(chatId: string, request: SendRequest): void {
 		const rt = this.runtime(chatId);
+		if (rt.piSteer && !this.voiceTasks.has(request)) {
+			rt.piSteer(request);
+			return;
+		}
 		void this.stop(chatId);
 		rt.pendingSteer = request;
 	}
@@ -1420,6 +1425,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 				this.addError(turn, `Something went wrong: ${e instanceof Error ? e.message : String(e)}`, 'retry');
 			}
 		} finally {
+			rt.piSteer = undefined;
 			const onReply = rt.voiceTask?.onReply;
 			rt.voiceTask = undefined;
 			if (onReply) {
@@ -1513,7 +1519,10 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		this.closeThinking(turn);
 		const last = turn.parts[turn.parts.length - 1];
 		if (last?.type === 'text') { turn.parts[turn.parts.length - 1] = { type: 'text', text: last.text + delta }; }
-		else { turn.parts.push({ type: 'text', text: delta }); }
+		else {
+			turn.parts.push({ type: 'text', text: delta });
+			if (turn.msg.modelId?.startsWith('cli:pi/')) { this.postChatNow(turn.sc); return; }
+		}
 		this.schedulePost(turn.sc);
 	}
 
@@ -1785,6 +1794,8 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			return;
 		}
 		const cwd = help ? this.helpDir() : vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? this.chatFolder(turn);
+		const early: SendRequest[] = [];
+		if (agent === 'pi' && !help) { rt.piSteer = request => early.push(request); }
 		const files = referencedFiles(req.context);
 		const rules = help ? [] : await this.services.context.getRules(files).catch(() => []);
 		const { content, resolvedTexts } = await this.buildUserContent(req, !help);
@@ -1847,6 +1858,29 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		};
 
 		const editorTools = agent === 'pi' || agent === 'claude-code' ? this.cliTurnTools(turn, { agent, files, rules, signal, checkpointId }) : undefined;
+		if (agent === 'pi' && editorTools && !help) {
+			let tail = Promise.resolve();
+			editorTools.hostTools.setSteer = send => {
+				if (!send) { rt.piSteer = request => early.push(request); return; }
+				rt.piSteer = request => {
+					const part: ToolPart = { type: 'tool', id: newId('steer'), name: 'steer', title: `Guidance · ${request.text}`, status: 'running' };
+					this.upsertTool(turn, part);
+					tail = tail.then(async () => {
+						const { content } = await this.buildUserContent(request, false);
+						if (signal.aborted) { return; }
+						const text = content.find(c => c.type === 'text');
+						await send(text?.text ?? request.text, content.flatMap(c => c.type === 'image' ? [c] : []));
+						this.upsertTool(turn, { ...part, status: 'done', output: request.text });
+					}).catch(error => {
+						if (signal.aborted) { return; }
+						const reason = error instanceof Error ? error.message : String(error);
+						this.upsertTool(turn, { ...part, status: 'error', output: `${reason}\n${request.text}` });
+						void vscode.window.showWarningMessage(`Senpi could not confirm steering: ${reason}`);
+					});
+				};
+				for (const request of early.splice(0)) { rt.piSteer(request); }
+			};
+		}
 		const runOnce = (sessionId: string | undefined, prompt: string) => this.services.cli.runTurn({
 			...editorTools,
 			agent, model, mode: sc.chat.mode, prompt, images: images.length ? images : undefined, cwd,
@@ -1885,6 +1919,10 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			result = await runOnce(undefined, fresh);
 		}
 		await chain;
+		if (agent === 'pi' && !help) {
+			rt.piSteer = request => { void this.onSend(sc.chat.id, request); };
+			for (const request of early) { await this.onSend(sc.chat.id, request); }
+		}
 		if (result.stopReason === 'error' && isStaleSessionError(result.error)) {
 			// the CLI lost this session (its history was cleared): the next turn starts fresh with a full handoff
 			sc.cliSessionId = undefined; sc.cliSessionAgent = undefined; sc.cliSessionCwd = undefined; sc.cliSessionUpTo = undefined;

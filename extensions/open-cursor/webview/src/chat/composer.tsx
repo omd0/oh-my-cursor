@@ -489,7 +489,7 @@ export function Composer({ chat, liveCall, models, settings, mode, modelId, text
 					{running ? (
 						<div className="oc-turn-actions">
 							{mode === 'agent' && text.trim() ? (
-								<button type="button" className="oc-btn is-sm is-ghost" title="Interrupt and continue with this guidance (Alt+Enter)" aria-keyshortcuts="Alt+Enter" onClick={steer}>Steer</button>
+								<button type="button" className="oc-btn is-sm is-ghost" title={chat.modelId.startsWith('cli:pi/') ? 'Guide Senpi without stopping this run (Alt+Enter)' : 'Interrupt and continue with this guidance (Alt+Enter)'} aria-keyshortcuts="Alt+Enter" onClick={steer}>Steer</button>
 							) : null}
 							{canSend ? (
 								<button type="button" className="oc-send is-queue" title={'Queue message (' + (settings.submitWithModEnter ? MOD + 'Enter' : 'Enter') + ')'} aria-label="Queue message" onClick={submit}>

@@ -4,7 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import type { ToolSchema } from '../providers/types';
-import { SENPI_TASK_TOOLS } from './piTasks';
+import { SENPI_NATIVE_TOOLS } from './piTasks';
 
 class BridgeError extends Error {
 	constructor(message: string) {
@@ -81,9 +81,9 @@ export default function openCursorExtension(pi: PiExtensionApi): void {
 			await execute(event.toolName, event.toolCallId, {});
 			return undefined;
 		} catch (error) {
-			return { block: true, reason: error instanceof Error ? error.message : 'OpenCursor declined Senpi delegation.' };
+			return { block: true, reason: error instanceof Error ? error.message : 'OpenCursor declined native Senpi tool execution.' };
 		}
-	}, { tools: [...SENPI_TASK_TOOLS] });
+	}, { tools: [...SENPI_NATIVE_TOOLS] });
 
 	pi.rpc.handle('opencursor.configure', data => {
 		if (configured || !record(data) || !Array.isArray(data.tools) || !data.tools.every(toolSchema)) {
@@ -93,7 +93,7 @@ export default function openCursorExtension(pi: PiExtensionApi): void {
 			pi.registerTool({ ...schema, label: schema.name, execute: (id, args, signal) => execute(schema.name, id, args, signal) });
 		}
 		const allowed = Array.isArray(data.nativeTools) ? data.nativeTools : [];
-		const native = SENPI_TASK_TOOLS.filter(name => allowed.includes(name) && pi.getAllTools().some(tool => tool.name === name));
+		const native = SENPI_NATIVE_TOOLS.filter(name => allowed.includes(name) && pi.getAllTools().some(tool => tool.name === name));
 		for (const name of native) { delegated.add(name); }
 		pi.setActiveTools([...new Set([...data.tools.map(tool => tool.name), ...native])]);
 		configured = true;

@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { runPi } from '../pi';
 import type { TurnHost } from '../types';
 import type { SubagentControl } from '../piTasks';
-import type { SubagentStatus } from '../../shared/protocol';
+import type { SubagentStatus, ToolPart } from '../../shared/protocol';
 
 async function main(): Promise<void> {
 	const cwd = await fs.mkdtemp(path.join(os.tmpdir(), 'oc-pi-live-'));
@@ -58,6 +58,66 @@ async function main(): Promise<void> {
 		assert.equal(answer, 'Previous receipt: editor-receipt-42');
 		assert.equal(resumed.sessionId, fresh.sessionId);
 		console.log('Pi live: reopened the same durable session and retained tool history');
+		const rows: ToolPart[] = [];
+		const nativeHost: TurnHost = {
+			...host, toolStart: part => rows.push(part), toolUpdate: part => rows.push(part),
+			subagents: { canDelegate: () => true, setControl() {}, update() {} },
+		};
+		for (const [mode, autoRun] of [['agent', 'ask'], ['plan', 'always'], ['agent', 'always']] as const) {
+			answer = '';
+			rows.length = 0;
+			const frames: string[] = [];
+			const native = await runPi({ ...options, mode, autoRun, host: nativeHost, signal: AbortSignal.timeout(20_000), prompt: 'oc-fixture-native-eval', rawLog: line => {
+				if (/activeTools|tool_execution/.test(line)) { frames.push(line); }
+			} });
+			assert.equal(native.stopReason, 'done', native.error);
+			if (mode === 'agent' && autoRun === 'always') {
+				assert.equal(rows[0]?.status, 'running', [answer, ...frames].join('\n'));
+				assert.equal(rows[0]?.title, 'Eval · Print a fixture marker');
+				assert.match(String(rows[0]?.args?.code), /tool\.bash/);
+				assert.equal(rows.at(-1)?.status, 'done');
+				assert.match(rows.at(-1)?.output ?? '', /native-bash-ok/);
+				assert.ok(rows.every(row => row.id === 'eval-1'));
+			} else {
+				assert.equal(answer, 'eval not exposed');
+				assert.deepEqual(rows, []);
+			}
+		}
+		console.log('Pi live: eval ran a real terminal command and updated a single chat row only in Agent with Full access');
+		rows.length = 0;
+		const terminal = await runPi({ ...options, autoRun: 'always', host: nativeHost, signal: AbortSignal.timeout(20_000), prompt: 'oc-fixture-native-terminal-output' });
+		assert.equal(terminal.stopReason, 'done', terminal.error);
+		assert.equal(rows[0]?.name, 'bash_output');
+		assert.equal(rows[0]?.status, 'running');
+		assert.match(rows.at(-1)?.output ?? '', /fixture-missing/);
+		console.log('Pi live: native terminal session output tool reached chat');
+		rows.length = 0;
+		const streamed = await runPi({ ...options, autoRun: 'always', host: nativeHost, signal: AbortSignal.timeout(20_000), prompt: 'oc-fixture-native-eval split-stream' });
+		assert.equal(streamed.stopReason, 'done', streamed.error);
+		assert.equal(rows[0]?.status, 'streaming');
+		assert.match(String(rows[0]?.args?.code), /tool\.bash/);
+		assert.doesNotMatch(String(rows[0]?.args?.code), /printf/);
+		assert.ok(rows.some(row => row.status === 'running'));
+		assert.ok(rows.every(row => row.id === 'eval-1'));
+		assert.match(rows.at(-1)?.output ?? '', /native-bash-ok/);
+		console.log('Pi live: streamed partial Eval code before execution on the same row');
+
+		let send: import('../types').LiveSteer | undefined;
+		const chunks: string[] = [];
+		const steered = await runPi({ ...options, signal: AbortSignal.timeout(20_000), host: { ...host, text: delta => chunks.push(delta) }, tools: {
+			...options.tools, setSteer: value => { send = value; },
+			async execute(call) {
+				assert.ok(send);
+				await send('split-stream', []);
+				return options.tools.execute(call);
+			},
+		} });
+		assert.equal(steered.stopReason, 'done', steered.error);
+		assert.equal(send, undefined);
+		assert.equal(chunks.length, 2, JSON.stringify(chunks));
+		assert.equal(chunks[0].length, 3);
+		assert.match(chunks.join(''), /editor-receipt-42$/);
+		console.log('Pi live: parent steer during a tool call changed the next response and streamed two chunks');
 		if (!taskPackage) { return; }
 
 		answer = '';
