@@ -856,11 +856,17 @@
 			{
 				"title": "OpenCursor: Gemini Live",
 				"properties": {
+					"openCursor.live.shareChatContext": {
+						"type": "boolean",
+						"scope": "application",
+						"default": true,
+						"description": "Share the call's chat title, recent message text and task status with Google at connection and on status checks. Requires readReplies. Applies to new calls."
+					},
 					"openCursor.live.confirmBeforeSend": {
 						"type": "boolean",
 						"scope": "application",
 						"default": false,
-						"description": "Review each voice message before Gemini sends it to Agent in the current chat. This does not change Agent permissions. Applies to new voice sessions."
+						"description": "Review each voice message before Gemini sends it to Agent in the chat where the call started. This does not change Agent permissions. Applies to new voice sessions."
 					},
 					"openCursor.live.readReplies": {
 						"type": "boolean",

@@ -216,7 +216,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		});
 		const base = ctx.storageUri ?? ctx.globalStorageUri;
 		this.store = new ChatStore(nodePath.join(base.fsPath, 'chats'));
-		this.store.isBusy = id => !!this.runtimes.get(id)?.running;
+		this.store.isBusy = id => !!this.runtimes.get(id)?.running || this.live.chatId === id;
 		this.lastWorkChatId = ctx.workspaceState.get<string>(LAST_WORK_CHAT_KEY);
 		this.ready = this.store.init();
 		this.live = new GeminiLiveController(ctx, {
@@ -230,11 +230,12 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 				if (current.chat.mode === 'help') { await this.leaveHelp(); }
 				else { await this.activate(current); }
 			},
+			getChat: id => this.store.loaded().find(sc => sc.chat.id === id)?.chat,
 			activeId: () => this.view?.visible && this.store.activeChatId === this.lastWorkChatId ? this.store.activeChatId : undefined,
 			control: (id, callId, action) => {
 				const rt = this.runtimes.get(id);
 				if (!rt?.running) { return 'idle'; }
-				if (rt.voiceTask?.callId !== callId) { return 'unavailable'; }
+				if (action === 'cancel' && rt.voiceTask?.callId !== callId) { return 'different_task'; }
 				if (action === 'cancel') { void this.stop(id); return 'stopping'; }
 				return rt.stopped ? 'stopping' : rt.approvals.size ? 'needs_input' : 'working';
 			},
@@ -247,7 +248,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 				return rt?.running && !rt.stopped ? rt.voiceTask : undefined;
 			},
 			submit: (id, text, task, target) => {
-				const request: SendRequest = { text, mode: 'agent', context: [], modelId: this.activeModelId() };
+				const request: SendRequest = { text, mode: 'agent', context: [], modelId: this.activeModelId(id) };
 				this.voiceTasks.set(request, task);
 				if (target) { return this.steer(id, request); }
 				void this.onSend(id, request).catch(() => {
@@ -441,7 +442,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		for (let i = 0; i < 30 && !this.view && !this.disposed; i++) {
 			await new Promise(r => setTimeout(r, 100));
 		}
-		if (this.view &&!vscode.workspace.workspaceFolders?.length && !vscode.window.visibleTextEditors.length) {
+		if (this.view && !vscode.workspace.workspaceFolders?.length && !vscode.window.visibleTextEditors.length) {
 			await vscode.commands.executeCommand('workbench.action.maximizeAuxiliaryBar');
 		}
 	}
@@ -859,7 +860,6 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 	}
 
 	private async activate(sc: StoredChat): Promise<void> {
-		this.live.onChatChanged(sc.chat.id);
 		this.repairChat(sc);
 		const open = this.store.openChatIds.includes(sc.chat.id) ? this.store.openChatIds : [...this.store.openChatIds, sc.chat.id];
 		this.store.setOpen(open, sc.chat.id);
@@ -1005,6 +1005,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 	}
 
 	private async deleteChat(chatId: string): Promise<void> {
+		if (this.live.chatId === chatId) { this.live.stop(); }
 		const rt = this.runtimes.get(chatId);
 		if (rt?.running) {
 			const dying = await this.store.get(chatId);
@@ -1055,8 +1056,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		this.noticeHandler = handler;
 	}
 
-	activeModelId(): string {
-		const id = this.store.activeChatId;
+	activeModelId(id = this.store.activeChatId): string {
 		const sc = id ? this.store.loaded().find(s => s.chat.id === id) : undefined;
 		return sc?.chat.modelId ?? this.defaultModelId();
 	}
@@ -1139,7 +1139,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			const queued = merge
 				? { ...last, text: `${last.text}\n${effective.text.replace(/^\[Voice\] /, '')}` }
 				: { id: newId('q'), text: effective.text, context: effective.context };
-			if (merge) { previous.onReply?.(); }
+			if (merge) { previous.onReply?.({ status: 'superseded' }); }
 			if (task) { this.voiceTasks.set(queued, task); }
 			sc.chat.queued = [...(merge ? sc.chat.queued.slice(0, -1) : sc.chat.queued), queued];
 			if (rt.running) {
@@ -1294,7 +1294,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		if (rt.piSteer) {
 			if (voice && rt.voiceTask?.callId === voice.callId) {
 				// Only the latest instruction should read the combined answer aloud.
-				rt.voiceTask.onReply?.();
+				rt.voiceTask.onReply?.({ status: 'superseded' });
 				rt.voiceTask = voice;
 			} else if (voice) {
 				// A manual promotion must not grant a voice call ownership of a typed turn.
@@ -1306,6 +1306,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		void this.stop(chatId);
 		const correction = { ...request, promptText: `Continue the interrupted task with this guidance: ${request.text}` };
 		if (voice) { this.voiceTasks.set(correction, voice); }
+		if (voice && rt.voiceTask?.callId === voice.callId) { rt.voiceTask.onReply?.({ status: 'superseded' }); }
 		rt.pendingSteer = correction;
 	}
 
@@ -1463,8 +1464,8 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 				const message = blocked.provider === 'free'
 					? 'Free (auto) needs at least one free key. Connecting one takes about a minute on the Free models page.'
 					: isCli
-					? `${who} is not signed in on this computer.` + (alt && !alt.id.startsWith(`cli:${agentId}/`) ? ` You are signed in to ${alt.label.split(':')[0]}.` : '')
-					: `${who} needs an API key, and none is added.` + (alt ? ` You are signed in to ${alt.label.split(':')[0]}, which needs no key.` : ' Add a key, or connect a subscription you already have.');
+						? `${who} is not signed in on this computer.` + (alt && !alt.id.startsWith(`cli:${agentId}/`) ? ` You are signed in to ${alt.label.split(':')[0]}.` : '')
+						: `${who} needs an API key, and none is added.` + (alt ? ` You are signed in to ${alt.label.split(':')[0]}, which needs no key.` : ' Add a key, or connect a subscription you already have.');
 				turn.parts.push({
 					type: 'error', message,
 					switchTo: alt && !alt.id.startsWith(`cli:${agentId}/`) ? { id: alt.id, label: alt.label } : undefined,
@@ -2071,11 +2072,13 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		}
 		const env = buildEnv([], tools.byName.has('fetch_rules') ? rules.filter(r => r.agentRequested).map(r => ({ name: r.name, description: r.description ?? '' })) : []);
 		const system = helpTool ? buildHelpSystemPrompt({ os: env.os, date: env.date, setup: this.helpSetup(sc.chat.modelId) }, true) : buildSystemPrompt(mode, { ...env, toolNames: new Set(tools.byName.keys()) });
-		return { system, hostTools: createCliToolHost({
-			services: this.services, chatId: sc.chat.id, mode, tools, signal, model: { supportsImages: true },
-			toolCtx: this.toolTurnContext(turn, files, signal, checkpointId), settings: this.toolTurnPolicy(turn),
-			hooks: { onToolPart: part => this.upsertTool(turn, part), requestApproval: part => this.requestApproval(turn, part) },
-		}) };
+		return {
+			system, hostTools: createCliToolHost({
+				services: this.services, chatId: sc.chat.id, mode, tools, signal, model: { supportsImages: true },
+				toolCtx: this.toolTurnContext(turn, files, signal, checkpointId), settings: this.toolTurnPolicy(turn),
+				hooks: { onToolPart: part => this.upsertTool(turn, part), requestApproval: part => this.requestApproval(turn, part) },
+			})
+		};
 	}
 
 	private async openFile(uri: string, range?: { startLine: number; endLine: number }): Promise<void> {

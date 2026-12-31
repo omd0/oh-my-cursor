@@ -31,15 +31,23 @@ test('one spoken preview precedes completion on the same call without logging re
 	notify({ preview: 'المشكلة في الفلتر.' });
 	notify({ preview: 'Duplicate' });
 	const name = 'send_to_open_cursor';
-	assert.deepEqual(socket.sent.slice(1), [{ toolResponse: { functionResponses: [{
-		id: 'early', name, willContinue: true, scheduling: 'WHEN_IDLE', response: { status: 'preview', reply: 'المشكلة في الفلتر.' },
-	}] } }]);
+	assert.deepEqual(socket.sent.slice(1), [{
+		toolResponse: {
+			functionResponses: [{
+				id: 'early', name, willContinue: true, scheduling: 'WHEN_IDLE', response: { status: 'preview', reply: 'المشكلة في الفلتر.' },
+			}]
+		}
+	}]);
 	finish('Full answer');
 	await new Promise(resolve => setImmediate(resolve));
 	assert.deepEqual(log, [`${name}:submitted`, `${name}:preview`, `${name}:completed`]);
-	assert.deepEqual(socket.sent[2], { toolResponse: { functionResponses: [{
-		id: 'early', name, scheduling: 'WHEN_IDLE', response: { status: 'completed', reply: 'Full answer' },
-	}] } });
+	assert.deepEqual(socket.sent[2], {
+		toolResponse: {
+			functionResponses: [{
+				id: 'early', name, scheduling: 'WHEN_IDLE', response: { status: 'completed', reply: 'Full answer' },
+			}]
+		}
+	});
 });
 
 class Socket extends EventTarget {
@@ -102,6 +110,25 @@ test('expiry waits for a safe checkpoint, preserves buffered microphone order an
 	assert.deepEqual(events, ['ready', 'Add a unit test']);
 });
 
+test('Live sends the chat snapshot on connection and refreshes it on status without posting a turn', t => {
+	const socket = new Socket();
+	let title = 'Original chat';
+	const session = sessionWith(socket, { chatContext: () => ({ title }), onAgentControl: () => 'working' });
+	t.after(() => session.dispose());
+	socket.dispatchEvent(new Event('open'));
+	assert.match(JSON.stringify(socket.sent[0]), /Original chat/);
+	socket.receive({ setupComplete: {} });
+	title = 'Renamed chat';
+	socket.receive(codingCall('latest', 'agent_status'));
+	assert.deepEqual(socket.sent.slice(1), [{
+		toolResponse: {
+			functionResponses: [{
+				id: 'latest', name: 'agent_status', response: { status: 'working', chat: { title } },
+			}]
+		}
+	}]);
+});
+
 function codingCall(id: string, name = 'send_to_open_cursor'): object {
 	return { toolCall: { functionCalls: [{ id, name, args: { prompt: 'Add a unit test' } }] } };
 }
@@ -127,10 +154,12 @@ test('Live advertises chat posting and forwards dictated noncoding messages to t
 	const session = sessionWith(socket, { onCodingRequest: async message => { messages.push(message); return 'submitted'; } });
 	t.after(() => session.dispose());
 	socket.dispatchEvent(new Event('open'));
-	const { setup } = socket.sent[0] as { setup: {
-		systemInstruction: { parts: { text: string }[] };
-		tools: { functionDeclarations: { name: string; description: string }[] }[];
-	} };
+	const { setup } = socket.sent[0] as {
+		setup: {
+			systemInstruction: { parts: { text: string }[] };
+			tools: { functionDeclarations: { name: string; description: string }[] }[];
+		}
+	};
 	const tool = setup.tools[0].functionDeclarations[0];
 	const instructions = setup.systemInstruction.parts[0].text;
 	assert.ok(instructions.includes(tool.name));
@@ -178,18 +207,24 @@ test('only the declared coding tool reaches OpenCursor, and tool replies are cor
 test('Live routes corrections separately from queued work and rejects unknown delivery without sending', async t => {
 	const socket = new Socket();
 	const received: string[] = [];
-	const session = sessionWith(socket, { onCodingRequest: async (text, _signal, _progress, delivery) => {
-		received.push(`${delivery}:${text}`);
-		return delivery === 'steer' ? { status: 'steering', reply: Promise.resolve('Changed course') } : 'queued';
-	} });
+	const session = sessionWith(socket, {
+		onCodingRequest: async (text, _signal, _progress, delivery) => {
+			received.push(`${delivery}:${text}`);
+			return delivery === 'steer' ? { status: 'steering', reply: Promise.resolve('Changed course') } : 'queued';
+		}
+	});
 	t.after(() => session.dispose());
 	socket.receive({ setupComplete: {} });
 	const name = 'send_to_open_cursor';
-	socket.receive({ toolCall: { functionCalls: [
-		{ id: 'later', name, args: { prompt: 'Run tests', delivery: 'queue' } },
-		{ id: 'now', name, args: { prompt: 'Use CSS', delivery: 'steer' } },
-		{ id: 'bad', name, args: { prompt: 'Delete', delivery: 'force' } },
-	] } });
+	socket.receive({
+		toolCall: {
+			functionCalls: [
+				{ id: 'later', name, args: { prompt: 'Run tests', delivery: 'queue' } },
+				{ id: 'now', name, args: { prompt: 'Use CSS', delivery: 'steer' } },
+				{ id: 'bad', name, args: { prompt: 'Delete', delivery: 'force' } },
+			]
+		}
+	});
 	await new Promise(resolve => setImmediate(resolve));
 	assert.deepEqual(received, ['queue:Run tests', 'steer:Use CSS']);
 	assert.deepEqual(socket.sent, [
@@ -235,6 +270,22 @@ test('cancelled calls and closed sessions never forward late agent text', async 
 	}
 });
 
+test('steering silently retires the previous request without reporting an unavailable tool', async t => {
+	const socket = new Socket();
+	const session = sessionWith(socket, { onCodingRequest: async () => ({ reply: Promise.resolve({ status: 'superseded' as const }) }) });
+	t.after(() => session.dispose());
+	socket.receive({ setupComplete: {} });
+	socket.receive(codingCall('original'));
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(socket.sent[1], {
+		toolResponse: {
+			functionResponses: [{
+				id: 'original', name: 'send_to_open_cursor', scheduling: 'SILENT', response: { status: 'superseded' },
+			}]
+		}
+	});
+});
+
 test('a stopped or failed agent turn ends readback silently', async t => {
 	const socket = new Socket();
 	const session = sessionWith(socket, { onCodingRequest: async () => ({ reply: Promise.resolve(undefined) }) });
@@ -242,9 +293,13 @@ test('a stopped or failed agent turn ends readback silently', async t => {
 	socket.receive({ setupComplete: {} });
 	socket.receive(codingCall('failed'));
 	await new Promise(resolve => setImmediate(resolve));
-	assert.deepEqual(socket.sent[1], { toolResponse: { functionResponses: [{
-		id: 'failed', name: 'send_to_open_cursor', scheduling: 'SILENT', response: { status: 'unavailable' },
-	}] } });
+	assert.deepEqual(socket.sent[1], {
+		toolResponse: {
+			functionResponses: [{
+				id: 'failed', name: 'send_to_open_cursor', scheduling: 'SILENT', response: { status: 'unavailable' },
+			}]
+		}
+	});
 });
 
 test('a call handles simultaneous captions and audio; microphone mute closes only the input turn', t => {
@@ -259,10 +314,12 @@ test('a call handles simultaneous captions and audio; microphone mute closes onl
 	assert.match(JSON.stringify(socket.sent[0]), /"inputAudioTranscription":\{\}/);
 	assert.match(JSON.stringify(socket.sent[0]), /"outputAudioTranscription":\{\}/);
 	socket.receive({ setupComplete: {} });
-	socket.receive({ serverContent: {
-		inputTranscription: { text: 'Hello', finished: true }, outputTranscription: { text: 'Hi' },
-		modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: 'AQI=' } }] },
-	} });
+	socket.receive({
+		serverContent: {
+			inputTranscription: { text: 'Hello', finished: true }, outputTranscription: { text: 'Hi' },
+			modelTurn: { parts: [{ inlineData: { mimeType: 'audio/pcm;rate=24000', data: 'AQI=' } }] },
+		}
+	});
 	session.endAudio();
 	assert.deepEqual(seen, ['You:Hello:true', 'Gemini:Hi:false', 'AQI=']);
 	assert.deepEqual(socket.sent[1], { realtimeInput: { audioStreamEnd: true } });
@@ -294,18 +351,24 @@ test('progress follows the active task ID and can be muted without losing the fi
 	let notify!: (state: 'working' | 'needs_input') => void;
 	let finish!: (text: string) => void;
 	const reply = new Promise<string>(resolve => { finish = resolve; });
-	const session = sessionWith(socket, { onCodingRequest: async (_, _signal, progress) => {
-		notify = progress;
-		return { reply };
-	} });
+	const session = sessionWith(socket, {
+		onCodingRequest: async (_, _signal, progress) => {
+			notify = progress;
+			return { reply };
+		}
+	});
 	t.after(() => session.dispose());
 	socket.receive({ setupComplete: {} });
 	socket.receive(codingCall('task'));
 	await Promise.resolve();
 	notify('needs_input');
-	assert.deepEqual(socket.sent[1], { toolResponse: { functionResponses: [{
-		id: 'task', name: 'send_to_open_cursor', willContinue: true, scheduling: 'WHEN_IDLE', response: { status: 'needs_input' },
-	}] } });
+	assert.deepEqual(socket.sent[1], {
+		toolResponse: {
+			functionResponses: [{
+				id: 'task', name: 'send_to_open_cursor', willContinue: true, scheduling: 'WHEN_IDLE', response: { status: 'needs_input' },
+			}]
+		}
+	});
 	socket.receive({ toolCall: { functionCalls: [{ id: 'quiet', name: 'set_progress_updates', args: { enabled: false } }] } });
 	notify('working');
 	assert.equal(socket.sent.length, 3);
