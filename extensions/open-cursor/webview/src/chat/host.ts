@@ -45,6 +45,8 @@ export function saveUiState(state: ChatUiState): void {
 
 export function onHostMessage(handler: (m: HostMessageExt) => void): () => void {
 	const listener = (e: MessageEvent) => {
+		// Opaque sandbox frames are not the editor. Never dispatch their messages as host events.
+		if (e.source && e.source !== window && e.origin === 'null') { return; }
 		const d = e.data as HostMessageExt | undefined;
 		if (d && typeof d === 'object' && typeof d.type === 'string') { handler(d); }
 	};

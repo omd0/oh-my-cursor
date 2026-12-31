@@ -11,7 +11,11 @@ import { ContextPill, ErrorCard, ExploreGroup, Thinking, ToolPartView, isExplore
 import { basename } from './util';
 import { toolActivity } from './live';
 
+import { Delegations } from './subagents';
+import { VoiceText } from './voiceText';
+
 type Node =
+	| { kind: 'delegations'; tools: ToolPart[]; key: string }
 	| { kind: 'part'; part: MessagePart; key: string }
 	| { kind: 'explore'; tools: ToolPart[]; key: string };
 
@@ -27,6 +31,13 @@ function buildNodes(parts: readonly MessagePart[]): Node[] {
 		run = [];
 	};
 	parts.forEach((p, i) => {
+		if (p.type === 'tool' && p.launches?.length && (p.status === 'done' || p.status === 'running')) {
+			flush();
+			const previous = out[out.length - 1];
+			if (previous?.kind === 'delegations') { previous.tools.push(p); }
+			else { out.push({ kind: 'delegations', tools: [p], key: 'launch:' + p.id }); }
+			return;
+		}
 		if (p.type === 'tool' && isExploreTool(p)) {
 			run.push(p);
 			return;
@@ -116,6 +127,7 @@ export const AssistantBlock = memo(function AssistantBlock({ message, chatId, sh
 	return (
 		<div className={'oc-assistant' + (message.done ? '' : ' is-running')} data-done={message.done}>
 			{nodes.map(n => {
+				if (n.kind === 'delegations') { return <Delegations key={n.key} tools={n.tools} />; }
 				if (n.kind === 'explore') { return <ExploreGroup key={n.key} tools={n.tools} chatId={chatId} />; }
 				const p = n.part;
 				switch (p.type) {
@@ -248,7 +260,7 @@ export const UserBubble = memo(function UserBubble({ message, chatId, running, e
 				{message.context.length ? (
 					<div className="oc-pills">{message.context.map(c => <ContextPill key={c.id} item={c} />)}</div>
 				) : null}
-				<div className="oc-user-text">{message.text}</div>
+				<div className="oc-user-text"><VoiceText text={message.text} /></div>
 				{message.checkpointId && !confirming ? (
 					<div className="oc-bubble-actions">
 						<button

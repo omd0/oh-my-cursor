@@ -13,7 +13,7 @@ import { isSecretFile, makeNestedIgnore } from './ignore';
 import { VectorStore } from './vectorStore';
 import { resolveEmbedder, type Embedder } from './embed';
 import { keywordSearch } from './ripgrep';
-import { gortexRepos, gortexSearch } from './gortex';
+import { gortexContextSearch, gortexRepos, gortexSearch } from './gortex';
 
 type Status = ReturnType<ICodebaseIndex['getStatus']>;
 type SearchResult = Awaited<ReturnType<ICodebaseIndex['search']>>[number];
@@ -427,14 +427,16 @@ export function createCodebaseIndex(ctx: vscode.ExtensionContext, registry: IPro
 				if (signal.aborted) { return []; }
 				if (repos.length) {
 					const ignores = await loadIgnores();
-					const hits = await gortexSearch(repos, query, { ...opts, signal, roots: roots(), accepted: file => acceptable(file, ignores) });
-					for (const hit of hits) {
-						if (signal.aborted) { return []; }
-						if (!await readIndexable(hit.file)) { continue; }
-						const result = await toResult(cache, hit.file, Math.max(0, hit.line - 4), hit.line + 14, 1 / (1 + out.length));
-						if (result && hit.line <= result.endLine) { out.push(result); }
+					const options = { ...opts, signal, roots: roots(), accepted: (file: string) => acceptable(file, ignores) };
+					for (const retrieve of [gortexSearch, gortexContextSearch]) {
+						for (const hit of await retrieve(repos, query, options)) {
+							if (signal.aborted) { return []; }
+							if (!await readIndexable(hit.file)) { continue; }
+							const result = await toResult(cache, hit.file, Math.max(0, hit.line - 4), hit.line + 14, 1 / (1 + out.length));
+							if (result && hit.line <= result.endLine) { out.push(result); }
+						}
+						if (out.length) { return out; }
 					}
-					if (out.length) { return out; }
 				}
 			} catch (reason) {
 				if (signal.aborted) { return []; }

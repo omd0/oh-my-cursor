@@ -121,11 +121,18 @@ async function main(): Promise<void> {
 		if (!taskPackage) { return; }
 
 		answer = '';
+		let admitted!: (row: ToolPart) => void;
+		const launch = new Promise<ToolPart>(resolve => { admitted = resolve; });
+		let controlledId: string | undefined;
 		const states = new Set<SubagentStatus>();
 		let control: SubagentControl | undefined;
 		let acted: Promise<string | undefined> | undefined;
 		const delegation = await runPi({ ...options, prompt: 'oc-fixture-delegation', autoRun: 'always', signal: AbortSignal.timeout(45_000), host: {
-			...host,
+			...nativeHost,
+			toolUpdate: row => {
+				rows.push(row);
+				if (row.name === 'task' && (row.status === 'done' || row.status === 'error')) { admitted(row); }
+			},
 			subagents: {
 				canDelegate: () => true,
 				setControl: value => { control = value; },
@@ -133,8 +140,13 @@ async function main(): Promise<void> {
 					for (const task of tasks) {
 						states.add(task.status);
 						if (task.status === 'running' && control && !acted) {
+							controlledId = task.id;
 							const activeControl = control;
-							acted = activeControl({ action: 'steer', taskId: task.id, text: 'Continue with the local fixture only.' })
+							acted = launch.then(() => activeControl({ action: 'transcript', taskId: task.id }))
+								.then(transcript => {
+									assert.equal(typeof transcript, 'string');
+									return activeControl({ action: 'steer', taskId: task.id, text: 'Continue with the local fixture only.' });
+								})
 								.then(() => activeControl({ action: 'cancel', taskId: task.id }));
 							void acted.catch(() => undefined);
 						}
@@ -145,6 +157,7 @@ async function main(): Promise<void> {
 		assert.equal(delegation.stopReason, 'done', delegation.error);
 		assert.ok(acted, `No live task control: ${[...states].join(', ')}. Reply: ${answer}`);
 		assert.equal(await acted, undefined);
+		assert.ok(rows.some(row => row.name === 'task' && row.status === 'done' && row.launches?.[0]?.title === 'Fixture subagent' && row.launches[0].id === controlledId), JSON.stringify(rows.filter(row => row.name === 'task')));
 		assert.ok(states.has('cancelled'), `Senpi never reported cancellation: ${[...states].join(', ')}`);
 		console.log('Pi live: steered and cancelled a real Senpi subagent and observed its running and cancelled states');
 	} finally {

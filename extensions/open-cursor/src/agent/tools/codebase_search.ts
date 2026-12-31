@@ -11,7 +11,7 @@ export const codebaseSearch: ToolDef<Args> = {
 	readOnly: true,
 	schema: {
 		name: 'codebase_search',
-		description: 'Search the workspace index for symbol definitions or relevant code. Prefer a symbol name when known (Gortex searches the local symbol graph); otherwise describe the concept. Falls back to keyword search. Use grep for literal text.',
+		description: 'Search the workspace index for symbol definitions or relevant code. Prefer a symbol name when known; otherwise describe the concept. Gortex can fall back from symbol matches to context search, then to keyword search. Use grep for literal text.',
 		parameters: {
 			type: 'object',
 			properties: {

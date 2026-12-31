@@ -19,10 +19,15 @@ const EXCLUDE_GLOBS = [
 ];
 
 export function findRipgrep(): string | undefined {
-	const tail = path.join('@vscode', 'ripgrep', 'bin', process.platform === 'win32' ? 'rg.exe' : 'rg');
-	for (const mod of ['node_modules', 'node_modules.asar.unpacked']) {
-		const p = path.join(vscode.env.appRoot, mod, tail);
-		if (fs.existsSync(p)) { return p; }
+	const binary = process.platform === 'win32' ? 'rg.exe' : 'rg';
+	for (const mod of ['node_modules.asar.unpacked', 'node_modules']) {
+		for (const tail of [
+			path.join('@vscode', 'ripgrep-universal', 'bin', `${process.platform}-${process.arch}`, binary),
+			path.join('@vscode', 'ripgrep', 'bin', binary),
+		]) {
+			const p = path.join(vscode.env.appRoot, mod, tail);
+			if (fs.existsSync(p)) { return p; }
+		}
 	}
 	return undefined;
 }
@@ -30,7 +35,8 @@ export function findRipgrep(): string | undefined {
 export async function keywordSearch(query: string, folders: readonly vscode.WorkspaceFolder[], opts: { limit: number; includeGlob?: string; signal: AbortSignal }): Promise<KeywordHit[]> {
 	const rg = findRipgrep();
 	const kws = keywordsOf(query);
-	if (!rg || !kws.length || !folders.length) { return []; }
+	if (!kws.length || !folders.length) { return []; }
+	if (!rg) { throw new Error('Bundled ripgrep (rg) was not found; keyword search is unavailable.'); }
 	const perFile = new Map<string, { line: number; kws: Set<string> }[]>();
 	for (const folder of folders) {
 		const args = ['--line-number', '--no-heading', '--with-filename', '--ignore-case', '--fixed-strings', '--max-columns', '300', '--max-count', '30', '--max-filesize', '300K', '--color', 'never', '--no-require-git'];

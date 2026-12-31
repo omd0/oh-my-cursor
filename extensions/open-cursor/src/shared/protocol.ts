@@ -49,6 +49,8 @@ export interface ToolPart {
 	readonly output?: string;
 	/** Host snapshots only: `output` is left out because this webview already has it. */
 	readonly outputKept?: boolean;
+	/** Provider-issued task identities at this exact launch, not the latest chat snapshot. */
+	readonly launches?: readonly SubagentTask[];
 	/** Set for file edits. */
 	readonly edit?: { uri: string; path: string; added: number; removed: number; isNew?: boolean; deleted?: boolean };
 	/** Set for run_terminal_cmd awaiting approval. */
@@ -104,6 +106,10 @@ export interface SubagentTask {
 	readonly id: string;
 	readonly title: string;
 	readonly status: SubagentStatus;
+	readonly activity?: string;
+	readonly agentType?: string;
+	readonly needsInput?: boolean;
+	readonly parentTaskId?: string;
 	readonly result?: string;
 }
 
@@ -208,7 +214,7 @@ export type WebviewMessage =
 	| { readonly type: 'resend'; readonly chatId: string; readonly messageId: string; readonly text: string; readonly context: ContextItem[]; readonly revert: boolean; readonly modelId?: string }
 	| { readonly type: 'stop'; readonly chatId: string }
 	| { readonly type: 'queue' | 'steer'; readonly chatId: string; readonly text: string; readonly context: ContextItem[] }
-	| { readonly type: 'unqueue'; readonly chatId: string; readonly queuedId: string }
+	| { readonly type: 'unqueue' | 'steerQueued'; readonly chatId: string; readonly queuedId: string }
 	| { readonly type: 'newChat' }
 	| { readonly type: 'openChat'; readonly chatId: string }
 	| { readonly type: 'closeChatTab'; readonly chatId: string }
@@ -263,6 +269,7 @@ export type LiveControl = { readonly type: 'liveControl'; readonly chatId: strin
 );
 
 export type HostMessageExt =
+	| { readonly type: 'subagentReply'; readonly chatId: string; readonly taskId: string; readonly requestId: string; readonly text?: string; readonly error?: string }
 	| HostMessage
 	| { readonly type: 'liveCall'; readonly call: LiveCallState | null }
 	| { readonly type: 'liveLevels'; readonly session: number; readonly input: number; readonly output: number }
@@ -331,7 +338,7 @@ export interface AgentStatus {
 export type WebviewMessageExt =
 	| WebviewMessage
 	| LiveControl
-	| { readonly type: 'subagentAction'; readonly chatId: string; readonly taskId: string; readonly action: 'steer' | 'cancel' }
+	| { readonly type: 'subagentAction'; readonly chatId: string; readonly taskId: string; readonly action: 'steer' | 'cancel' | 'transcript'; readonly text?: string; readonly requestId?: string }
 	| { readonly type: 'requestSlashCommands' }
 	| { readonly type: 'requestActiveEditor' }
 	/** Start screen actions that hand off to the workbench. */

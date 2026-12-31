@@ -118,6 +118,9 @@ const MODE_TEXT: Record<Exclude<ChatMode, 'help'>, string> = { agent: AGENT_MODE
 export function buildSystemPrompt(mode: ChatMode, env: PromptEnv): string {
 	if (mode === 'help') { return buildHelpSystemPrompt({ os: env.os, date: env.date, setup: env.helpSetup ?? '' }, true); }
 	const parts: string[] = [CORE, MODE_TEXT[mode]];
+	if (env.toolNames?.has('show_html_page')) {
+		parts.push('# OMC Chat Visualizer\nWhen the user asks to visualize data or show an interactive diagram, simulation or replay, call show_html_page with self-contained HTML. It renders directly in this chat. No external skill, desktop preview tool or browser is required. Do not save a standalone file or print the source unless requested.');
+	}
 	if ((mode === 'agent' || mode === 'debug') && env.toolNames) {
 		const routes = [
 			['mcp_gortex_explore', 'start coding tasks with operation "task" and the user request'],

@@ -6,7 +6,7 @@
 import * as os from 'os';
 import * as path from 'path';
 import { PiRpc, PiRpcError } from './piRpc';
-import { PiTasks, SENPI_EXECUTION_TOOLS, SENPI_NATIVE_TOOLS } from './piTasks';
+import { PiTasks, SENPI_EXECUTION_TOOLS, SENPI_NATIVE_TOOLS, taskLaunches } from './piTasks';
 import type { ToolPart } from '../shared/protocol';
 import { MODE_READONLY, type CliToolHost, type RunOptions, type RunResult } from './types';
 import { num, parseJson, rec, str } from './util';
@@ -178,8 +178,16 @@ export async function runPi(options: PiOptions): Promise<RunResult> {
 			case 'tool_execution_start': {
 				const id = str(event.toolCallId);
 				const name = str(event.toolName);
-				if (!started || signal.aborted || !id || !name || !nativeTools.has(name) || !executionTools.has(name) || nativeRows.has(id)) { break; }
+				if (!started || signal.aborted || !id || !name || !nativeTools.has(name) || (name !== 'task' && !executionTools.has(name)) || nativeRows.has(id)) { break; }
 				const args = rec(event.args);
+				if (name === 'task') {
+					const count = Array.isArray(args?.tasks) ? args.tasks.length : 1;
+					const title = count > 1 ? `Starting ${count} subagents` : (str(args?.task_summary) || str(args?.description) || 'Starting subagent').slice(0, 180);
+					const part: ToolPart = { type: 'tool', id, name, title, status: 'running' };
+					nativeRows.set(id, part);
+					host.toolStart(part);
+					break;
+				}
 				const label = name === 'eval' ? 'Eval' : name === 'bash' ? 'Terminal' : `Terminal ${name === 'kill_bash' ? 'stop' : name.slice('bash_'.length)}`;
 				const command = str(args?.command);
 				const code = str(args?.code);
@@ -203,7 +211,21 @@ export async function runPi(options: PiOptions): Promise<RunResult> {
 					const item = rec(block);
 					return item?.type === 'text' && typeof item.text === 'string' ? [item.text] : [];
 				}).join('\n').slice(-12_000);
-				const part: ToolPart = { ...previous, output: output || previous.output, status: done ? (event.isError === true ? 'error' : 'done') : 'running' };
+				const launches = previous.name === 'task' ? taskLaunches(result?.details) : [];
+				// A cancellation during admission may return only a task ID as the name.
+				if (launches.length === 1 && launches[0].title === launches[0].id) {
+					launches[0] = { ...launches[0], title: previous.title };
+				}
+				// Senpi can report a failed admission inside an otherwise successful RPC.
+				// Keep the tool output visible instead of folding failures into a launch count.
+				const details = rec(result?.details);
+				const failedLaunch = previous.name === 'task' && (details?.status === 'error' ||
+					(Array.isArray(details?.items) && details.items.some(item => rec(item)?.status === 'error' || !str(rec(item)?.task_id))));
+				const failed = event.isError === true || failedLaunch;
+				const part: ToolPart = {
+					...previous, ...(launches.length ? { launches } : {}), output: output || previous.output,
+					status: done ? (failed ? 'error' : 'done') : 'running',
+				};
 				if (done) { nativeRows.delete(id); } else { nativeRows.set(id, part); }
 				host.toolUpdate(part);
 				break;

@@ -7,6 +7,7 @@ import { memo, useEffect, useState, type ReactElement } from 'react';
 import type { Chat, PendingFileEdit, TodoItem } from '../../../src/shared/protocol';
 import { Icon } from '../common/icons';
 import { post } from './host';
+import { VoiceText } from './voiceText';
 import { basename, dirname } from './util';
 
 function TodoIcon({ status }: { readonly status: TodoItem['status'] }): ReactElement {
@@ -95,9 +96,13 @@ export const QueueTray = memo(function QueueTray({ chat }: { readonly chat: Chat
 			<ul className="oc-queue-list">
 				{chat.queued.map(q => (
 					<li key={q.id} className="oc-queue-item">
-						<Icon name="arrowUp" size={12} className="oc-row-icon" />
-						<span className="oc-queue-text" title={q.text}>{q.text}</span>
+						<span className="oc-queue-text" title={q.text}><VoiceText text={q.text || 'Attached context'} /></span>
 						{q.context.length ? <span className="oc-tag">{q.context.length} ctx</span> : null}
+						{!idle && chat.mode !== 'help' && !/^\/(clear|summarize)\b/i.test(q.text.trim()) && (
+							<button type="button" className="oc-queue-steer" disabled={chat.status === 'awaiting-approval'}
+								title={chat.status === 'awaiting-approval' ? 'Resolve the approval first' : 'Steer now · interrupts and resumes if live steering is unavailable'}
+								aria-label={`Steer now: ${q.text}`} onClick={() => post({ type: 'steerQueued', chatId: chat.id, queuedId: q.id })}>Steer</button>
+						)}
 						<button type="button" className="oc-iconbtn oc-queue-x" aria-label="Remove queued message" title="Remove" onClick={() => post({ type: 'unqueue', chatId: chat.id, queuedId: q.id })}>
 							<Icon name="x" size={12} />
 						</button>

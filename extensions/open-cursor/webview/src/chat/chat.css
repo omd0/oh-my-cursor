@@ -8,6 +8,8 @@
 	min-width: 0;
 	font-size: var(--oc-text);
 	--oc-col: 760px;
+	/* Keep animated rows and focus scrolling inside the narrow webview. */
+	overflow-x: clip;
 }
 
 .oc-header {
@@ -383,13 +385,18 @@ button.oc-tray-head:hover { color: var(--oc-fg); }
 .oc-count { font-size: 11px; color: var(--oc-fg-3); }
 .oc-tray-current { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--oc-fg-3); font-size: 11.5px; text-align: left; }
 .oc-todo-list, .oc-queue-list, .oc-review-list { list-style: none; margin: 0; padding: 0 6px 6px; max-height: 168px; overflow-y: auto; }
-.oc-subagent { display: grid; gap: 4px; padding: 5px 6px; min-width: 0; }
-.oc-subagent + .oc-subagent { border-top: 1px solid var(--oc-stroke-2); }
-.oc-subagent-line, .oc-subagent-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.oc-subagent-title { flex: 1 1 100px; min-width: 0; overflow-wrap: anywhere; color: var(--oc-fg); font-size: 12px; }
-.oc-subagent-result { color: var(--oc-fg-2); font-size: 12px; }
-.oc-subagent-result summary { cursor: pointer; width: fit-content; }
-.oc-subagent-result > div { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Keep the reading column and composer aligned, including when a side pane opens. */
+.oc-stage:not(.is-home) { --gutter: clamp(10px, 2.4vw, 24px); }
+.oc-stage:not(.is-home) :is(.oc-messages, .oc-dock) {
+	max-width: calc(var(--oc-col) + 2 * var(--gutter)); padding-inline: var(--gutter);
+}
+.oc-stage:not(.is-home) .oc-messages { gap: 20px; padding-block: 20px 34px; }
+.oc-stage:not(.is-home) .oc-dock { padding-bottom: clamp(10px, 2vh, 18px); }
+.oc-stage:not(.is-home) .oc-composer { border-radius: 14px; }
+.oc-stage:not(.is-home) .oc-user-text { line-height: 1.55; }
+@container stage (max-width: 480px) {
+	.oc-stage:not(.is-home) :is(.oc-messages, .oc-dock) { padding-inline: 10px; }
+}
 .oc-todo { display: flex; align-items: flex-start; gap: 8px; padding: 2px 4px; font-size: 12px; line-height: 18px; color: var(--oc-fg-2); }
 .oc-todo-icon { margin-top: 2px; flex: none; color: var(--oc-fg-3); }
 .oc-todo-icon.is-done { color: var(--oc-add); }
@@ -400,7 +407,11 @@ button.oc-tray-head:hover { color: var(--oc-fg); }
 .oc-queue-item { display: flex; align-items: center; gap: 8px; padding: 0 2px 0 6px; height: 24px; border-radius: 6px; font-size: 12px; color: var(--oc-fg-2); }
 .oc-queue-item:hover { background: var(--oc-ink-6); }
 .oc-queue-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.oc-queue-x { opacity: 0; transition: opacity 100ms; width: 20px; height: 20px; }
+.oc-queue-x { opacity: .75; transition: opacity 100ms; width: 20px; height: 20px; }
+.oc-queue-steer { flex: none; padding: 2px 6px; font-size: 11px; line-height: 16px; border-radius: 5px; background: var(--oc-ink-6); color: var(--oc-fg); }
+.oc-queue-steer:hover:not(:disabled) { background: var(--oc-ink-12); }
+.oc-queue-steer:disabled { opacity: .55; cursor: default; }
+.oc-voice-tag { display: inline-flex; align-items: center; gap: 3px; vertical-align: middle; margin-inline-end: 6px; padding: 1px 5px; border-radius: 5px; background: var(--oc-ink-8); color: var(--oc-fg); font-size: 10.5px; line-height: 15px; font-weight: 500; }
 .oc-queue-item:hover .oc-queue-x, .oc-queue-x:focus-visible { opacity: 1; }
 
 .oc-review-head { display: flex; align-items: center; gap: 4px; padding-right: 6px; }

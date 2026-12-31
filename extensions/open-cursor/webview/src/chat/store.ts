@@ -266,6 +266,7 @@ function hostReducer(s: State, m: HostMessageExt): State {
 			return { ...s, view: 'chat', connectHidden: false };
 		case 'notice':
 			return { ...s, notice: m.notice };
+		case 'subagentReply': // Only the requesting detail pane consumes these transient replies.
 		case 'liveLevels':
 		case 'mentionResults':
 			return s; // consumed by the composer through a subscription

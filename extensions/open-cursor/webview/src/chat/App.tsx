@@ -16,6 +16,7 @@ import { CodeActions } from './markdown';
 import { AssistantBlock, UserBubble } from './messages';
 import { QueueTray, ReviewBar, TodoTray } from './trays';
 import { SubagentsTray } from './subagents';
+import { Workspace } from './workspace';
 import { NoticeCard } from './notice';
 import { initialState, lastAssistant, reducer, type State } from './store';
 import { retryTarget } from './util';
@@ -441,6 +442,7 @@ export function App(): ReactElement {
 			{state.view === 'history' && !wide ? (
 				<History summaries={listed} activeId={state.activeId} onPick={pickChat} />
 			) : (
+				<Workspace chat={chat} canSteer={state.settings.autoRun === 'always' && (mode === 'agent' || mode === 'debug')}>
 				<div className={'oc-stage' + (home ? ' is-home' : '')} ref={stageRef}>
 					{help ? <HelpBar /> : null}
 					{home && help ? <HelpTop /> : home ? (
@@ -451,7 +453,7 @@ export function App(): ReactElement {
 					<div className="oc-dock" ref={dockRef}>
 						{state.notice ? <NoticeCard n={state.notice} onDone={() => dispatch({ kind: 'noticeDone' })} /> : null}
 						{chat.todos.length > 0 ? <TodoTray todos={chat.todos} /> : null}
-						{chat.subagents?.length ? <SubagentsTray key={chat.id} chatId={chat.id} tasks={chat.subagents} live={chat.subagentsLive === true} canSteer={state.settings.autoRun === 'always'} /> : null}
+						<SubagentsTray />
 						{chat.queued.length > 0 ? <QueueTray chat={chat} /> : null}
 						{reviewFiles.length > 0 ? <ReviewBar files={reviewFiles} chatId={chat.id} /> : null}
 						<Composer
@@ -505,6 +507,7 @@ export function App(): ReactElement {
 						/>
 					) : null}
 				</div>
+				</Workspace>
 			)}
 			</div>
 		</div>

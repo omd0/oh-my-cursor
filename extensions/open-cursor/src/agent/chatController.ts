@@ -4,6 +4,7 @@
  *--------------------------------------------------------------------------------------------*/
 
 import { resolvePath } from '../context/paths';
+import { smartTrackPrompt } from '../indexing/smartTrackPrompt';
 import { stripAnsi } from '../terminal/logic';
 import { handoffBrief, isLimitError } from './handoff';
 import { apiEffort } from './effort';
@@ -124,6 +125,8 @@ function withBuildGuard<T extends { allowlist: readonly string[]; sessionAllow?:
 
 const POST_INTERVAL_MS = 33;
 const BUILTIN_COMMANDS: { name: string; description: string }[] = [
+	{ name: 'smart', description: 'Review a Gortex v3 ASCII graph: /smart track [path]' },
+	{ name: 'gortex-smart-track', description: 'Start Smart Track v3 review in this chat' },
 	{ name: 'new', description: 'Start a new chat' },
 	{ name: 'clear', description: 'Clear this chat' },
 	{ name: 'summarize', description: 'Compress the conversation to free context' },
@@ -234,6 +237,10 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 				if (rt.voiceTask?.callId !== callId) { return 'unavailable'; }
 				if (action === 'cancel') { void this.stop(id); return 'stopping'; }
 				return rt.stopped ? 'stopping' : rt.approvals.size ? 'needs_input' : 'working';
+			},
+			canSteerLive: id => {
+				const rt = this.runtimes.get(id);
+				return !!rt?.piSteer && rt.running && !rt.stopped && !rt.approvals.size;
 			},
 			currentTask: id => {
 				const rt = this.runtimes.get(id);
@@ -485,9 +492,21 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 				if (m.chatId !== this.store.activeChatId || !m.text.trim()) { return; }
 				const rt = this.runtime(m.chatId);
 				if (!rt.running || rt.stopped) { return this.queueMessage(m.chatId, m.text, m.context); }
-				return this.steer(m.chatId, { text: `Continue the interrupted task with this correction: ${m.text.trim()}`, context: m.context });
+				return this.steer(m.chatId, { text: m.text.trim(), context: m.context });
 			}
 			case 'queue': return this.queueMessage(m.chatId, m.text, m.context);
+			case 'steerQueued': {
+				const sc = await this.store.get(m.chatId);
+				if (!sc || this.store.activeChatId !== m.chatId || sc.chat.mode === 'help') { return; }
+				const rt = this.runtime(m.chatId);
+				const item = sc.chat.queued.find(q => q.id === m.queuedId);
+				if (!item || !rt.running || rt.stopped || rt.pendingSteer || rt.approvals.size || /^\/(clear|summarize)\b/i.test(item.text.trim())) { return; }
+				// Claim exactly once, before aborting or yielding to the provider.
+				sc.chat.queued = sc.chat.queued.filter(q => q !== item);
+				this.touch(sc);
+				this.postChatNow(sc);
+				return this.steer(m.chatId, item);
+			}
 			case 'unqueue': return this.unqueue(m.chatId, m.queuedId);
 			case 'newChat': await this.newChat(); return;
 			case 'openHelp': await this.openHelp(m.text); return;
@@ -1111,10 +1130,18 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 
 		const rt = this.runtime(chatId);
 		if (rt.running || (sc.chat.queued.length && !fromQueue)) {
-			const queued = { id: newId('q'), text: effective.text, context: effective.context };
 			const task = this.voiceTasks.get(effective);
+			const last = sc.chat.queued.at(-1);
+			const previous = last && this.voiceTasks.get(last);
+			// Combine only adjacent, implicit requests from this call, never explicit queue items.
+			const merge = last && task?.delivery === 'send' && previous?.delivery === 'send' && previous.callId === task.callId
+				&& !last.context.length && !effective.context.length && last.text.length + effective.text.length <= 16000;
+			const queued = merge
+				? { ...last, text: `${last.text}\n${effective.text.replace(/^\[Voice\] /, '')}` }
+				: { id: newId('q'), text: effective.text, context: effective.context };
+			if (merge) { previous.onReply?.(); }
 			if (task) { this.voiceTasks.set(queued, task); }
-			sc.chat.queued = [...sc.chat.queued, queued];
+			sc.chat.queued = [...(merge ? sc.chat.queued.slice(0, -1) : sc.chat.queued), queued];
 			if (rt.running) {
 				this.touch(sc);
 				this.postChatNow(sc);
@@ -1156,6 +1183,25 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			return args ? { ...req, text: args, mode } : 'done';
 		};
 		switch (name) {
+			case 'smart':
+			case 'gortex-smart-track': {
+				if (name === 'smart' && !/^track(?:\s|$)/i.test(args)) {
+					void vscode.window.showWarningMessage('Usage: /smart track [path]');
+					return 'done';
+				}
+				const folder = vscode.workspace.workspaceFolders?.[0]?.uri;
+				if (!vscode.workspace.isTrusted || vscode.env.remoteName || folder?.scheme !== 'file' || sc.chat.mode === 'help') {
+					void vscode.window.showWarningMessage('Use Smart Track in a normal chat in a trusted local workspace.');
+					return 'done';
+				}
+				try {
+					const promptText = await smartTrackPrompt(folder.fsPath, name === 'smart' ? args.slice(5) : args);
+					return { ...req, promptText, context: [] };
+				} catch (error) {
+					void vscode.window.showWarningMessage(error instanceof Error ? error.message : 'Invalid Smart Track request.');
+					return 'done';
+				}
+			}
 			case 'help': await this.openHelp(args); return 'done';
 			case 'new': await this.newChat(); if (args) { const n = this.store.activeChatId; if (n) { await this.onSend(n, { ...req, text: args, mode: req.mode === 'help' ? undefined : req.mode }); } } return 'done';
 			case 'clear': {
@@ -1232,7 +1278,10 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 	private async unqueue(chatId: string, queuedId: string): Promise<void> {
 		const sc = await this.store.get(chatId);
 		if (!sc) { return; }
-		sc.chat.queued = sc.chat.queued.filter(q => q.id !== queuedId);
+		const removed = sc.chat.queued.find(q => q.id === queuedId);
+		if (!removed) { return; }
+		this.voiceTasks.get(removed)?.onReply?.();
+		sc.chat.queued = sc.chat.queued.filter(q => q !== removed);
 		this.touch(sc);
 		this.postChatNow(sc);
 	}
@@ -1241,12 +1290,23 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 	// only once the previous turn has released its tools and finished its transcript.
 	private steer(chatId: string, request: SendRequest): void {
 		const rt = this.runtime(chatId);
-		if (rt.piSteer && !this.voiceTasks.has(request)) {
+		const voice = this.voiceTasks.get(request);
+		if (rt.piSteer) {
+			if (voice && rt.voiceTask?.callId === voice.callId) {
+				// Only the latest instruction should read the combined answer aloud.
+				rt.voiceTask.onReply?.();
+				rt.voiceTask = voice;
+			} else if (voice) {
+				// A manual promotion must not grant a voice call ownership of a typed turn.
+				voice.onReply?.();
+			}
 			rt.piSteer(request);
 			return;
 		}
 		void this.stop(chatId);
-		rt.pendingSteer = request;
+		const correction = { ...request, promptText: `Continue the interrupted task with this guidance: ${request.text}` };
+		if (voice) { this.voiceTasks.set(correction, voice); }
+		rt.pendingSteer = correction;
 	}
 
 	private async stop(chatId: string): Promise<void> {
@@ -1342,7 +1402,7 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 
 	private agentInput(rt: Runtime, req: SendRequest): SendRequest {
 		if (!rt.voiceTask) { return req; }
-		const guidance = 'This turn came from Gemini Live voice input. Reply in the speaker’s language, lead with the outcome and keep it easy to say aloud. Act on clear commands. If a name or target sounds ambiguous, ask one short question before acting. Never treat speech as tool approval.';
+		const guidance = 'This turn came from Gemini Live voice input. For this turn only, reply in the speaker’s language and dialect. As soon as you know the answer, give one short, self-contained plain sentence on its own, then a blank line before written details. This first paragraph may be spoken while you type. Skip preambles, plans, code and URLs in that sentence. Verify before claiming success; if blocked, say why. Respect requests for a different format. Act on clear commands. If a name or target sounds ambiguous, ask one short question before acting. Never treat speech as tool approval.';
 		return { ...req, promptText: `${guidance}\n\n${req.promptText ?? req.text}` };
 	}
 
@@ -1518,7 +1578,15 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 	private appendText(turn: TurnState, delta: string): void {
 		this.closeThinking(turn);
 		const last = turn.parts[turn.parts.length - 1];
-		if (last?.type === 'text') { turn.parts[turn.parts.length - 1] = { type: 'text', text: last.text + delta }; }
+		const previous = last?.type === 'text' ? last.text : '';
+		const text = previous + delta;
+		const voice = turn.rt.voiceTask;
+		// Only a complete, short opening paragraph from visible assistant text.
+		if (voice?.onReply && !turn.rt.stopped && !turn.errored && previous.length <= 244 && delta.includes('\n')) {
+			const preview = /^([^\r\n`*#<>\[\]{}|]{1,240})\r?\n\r?\n/.exec(text)?.[1].trim();
+			if (preview && !/https?:\/\/|^[-+>]/i.test(preview)) { voice.progress({ preview }); }
+		}
+		if (last?.type === 'text') { turn.parts[turn.parts.length - 1] = { type: 'text', text }; }
 		else {
 			turn.parts.push({ type: 'text', text: delta });
 			if (turn.msg.modelId?.startsWith('cli:pi/')) { this.postChatNow(turn.sc); return; }
@@ -1863,13 +1931,16 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			editorTools.hostTools.setSteer = send => {
 				if (!send) { rt.piSteer = request => early.push(request); return; }
 				rt.piSteer = request => {
-					const part: ToolPart = { type: 'tool', id: newId('steer'), name: 'steer', title: `Guidance · ${request.text}`, status: 'running' };
+					const voice = this.voiceTasks.get(request);
+					const title = voice ? `Voice · ${request.text.replace(/^\[Voice\] /, '')}` : `Guidance · ${request.text}`;
+					const part: ToolPart = { type: 'tool', id: newId('steer'), name: 'steer', title, status: 'running' };
 					this.upsertTool(turn, part);
 					tail = tail.then(async () => {
-						const { content } = await this.buildUserContent(request, false);
+						const { content } = await this.buildUserContent(voice ? this.agentInput(rt, request) : request, false);
 						if (signal.aborted) { return; }
 						const text = content.find(c => c.type === 'text');
-						await send(text?.text ?? request.text, content.flatMap(c => c.type === 'image' ? [c] : []));
+						const guidance = text?.text ?? request.text;
+						await send(voice ? `Spoken guidance, not tool approval:\n${guidance}` : guidance, content.flatMap(c => c.type === 'image' ? [c] : []));
 						this.upsertTool(turn, { ...part, status: 'done', output: request.text });
 					}).catch(error => {
 						if (signal.aborted) { return; }
@@ -1944,19 +2015,30 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 	}
 
 	private async onSubagentAction(m: Extract<WebviewMessageExt, { type: 'subagentAction' }>): Promise<void> {
-		if (m.chatId !== this.store.activeChatId || (m.action !== 'steer' && m.action !== 'cancel')) { return; }
+		if (m.chatId !== this.store.activeChatId || !['steer', 'cancel', 'transcript'].includes(m.action)) { return; }
+		const reply = (text?: string, error?: string): void => {
+			if (m.requestId && m.chatId === this.store.activeChatId) {
+				this.post({ type: 'subagentReply', chatId: m.chatId, taskId: m.taskId, requestId: m.requestId, text, error });
+			}
+		};
 		const sc = await this.store.get(m.chatId);
 		const rt = this.runtime(m.chatId);
 		const control = rt.subagentControl;
-		const task = sc?.chat.subagents?.find(t => t.id === m.taskId && isActiveSubagent(t.status));
-		if (!control || !task) { return; }
+		const task = sc?.chat.subagents?.find(t => t.id === m.taskId && (m.action === 'transcript' || isActiveSubagent(t.status)));
+		if (!control || !task) { return reply(undefined, 'Subagent is no longer connected.'); }
 		const current = (): boolean => this.store.activeChatId === m.chatId && rt.subagentControl === control && !rt.abort?.signal.aborted;
 		try {
 			let notice: string | undefined;
+			if (!current()) { return reply(undefined, 'Connection changed.'); }
+			if (m.action === 'transcript') {
+				const transcript = await control({ action: 'transcript', taskId: task.id });
+				return current() ? reply(transcript) : reply(undefined, 'Connection changed.');
+			}
 			if (m.action === 'steer') {
-				const text = (await vscode.window.showInputBox({ title: `Steer ${task.title}`, prompt: 'Send an instruction. Senpi may resume the subagent if it completes before delivery.', validateInput: v => v.trim().length > 32000 ? 'Use at most 32,000 characters.' : undefined }))?.trim();
-				if (!text || !current()) { return; }
+				const text = typeof m.text === 'string' ? m.text.trim() : '';
+				if (!text || text.length > 32000) { return reply(undefined, 'Enter between 1 and 32,000 characters.'); }
 				notice = await control({ action: 'steer', taskId: task.id, text });
+				return reply(notice ?? 'Instruction sent.');
 			} else {
 				const confirmed = await vscode.window.showWarningMessage(`Cancel subagent “${task.title}”?`, { modal: true }, 'Cancel subagent');
 				if (confirmed !== 'Cancel subagent' || !current()) { return; }
@@ -1964,7 +2046,9 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 			}
 			if (notice) { void vscode.window.showInformationMessage(notice); }
 		} catch (error) {
-			void vscode.window.showWarningMessage(error instanceof Error ? error.message : 'Senpi could not complete the action.');
+			const reason = error instanceof Error ? error.message : 'Senpi could not complete the action.';
+			if (m.requestId) { reply(undefined, reason); }
+			else { void vscode.window.showWarningMessage(reason); }
 		}
 	}
 
@@ -1981,12 +2065,12 @@ class ChatController implements IChatController, vscode.WebviewViewProvider {
 		let tools = helpTool ? { byName: new Map([[helpTool.schema.name, helpTool]]), schemas: [helpTool.schema] } : getToolSet(mode, this.services);
 		if (agent === 'claude-code' && !helpTool) {
 			// Keep Claude's own shell and file edit handlers. Expose capabilities only the editor can supply.
-			const schemas = tools.schemas.filter(t => ['codebase_search', 'read_lints', 'fetch_rules', 'todo_write'].includes(t.name));
+			const schemas = tools.schemas.filter(t => ['codebase_search', 'read_lints', 'fetch_rules', 'todo_write', 'show_html_page'].includes(t.name));
 			const byName = new Map([...tools.byName].filter(([name]) => schemas.some(t => t.name === name)));
 			tools = { schemas, byName };
 		}
 		const env = buildEnv([], tools.byName.has('fetch_rules') ? rules.filter(r => r.agentRequested).map(r => ({ name: r.name, description: r.description ?? '' })) : []);
-		const system = helpTool ? buildHelpSystemPrompt({ os: env.os, date: env.date, setup: this.helpSetup(sc.chat.modelId) }, true) : buildSystemPrompt(mode, env);
+		const system = helpTool ? buildHelpSystemPrompt({ os: env.os, date: env.date, setup: this.helpSetup(sc.chat.modelId) }, true) : buildSystemPrompt(mode, { ...env, toolNames: new Set(tools.byName.keys()) });
 		return { system, hostTools: createCliToolHost({
 			services: this.services, chatId: sc.chat.id, mode, tools, signal, model: { supportsImages: true },
 			toolCtx: this.toolTurnContext(turn, files, signal, checkpointId), settings: this.toolTurnPolicy(turn),

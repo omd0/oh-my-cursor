@@ -106,6 +106,49 @@ test('terminal approval: unlisted asks, skip is reported, allowlisted does not a
 	assert.ok(s3.session.has('make deploy'));
 });
 
+test('native OMC Chat offers Visualizer alongside index search and renders a model tool call', async () => {
+	await import('./vscodeStub');
+	const { getToolSet } = await import('../tools');
+	const { buildSystemPrompt } = await import('../prompts');
+	const args = { title: 'Ping latency', html: '<svg></svg>' };
+	const s = setup((_req, step) => step === 0
+		? [...call('figure', 'show_html_page', args), { type: 'done', stopReason: 'tool_use' }]
+		: [{ type: 'text', text: 'The third ping was fastest.' }, { type: 'done', stopReason: 'end_turn' }], []);
+	const env = { os: 'Linux', date: '2026-12-22', workspaceFolders: [], openFiles: [], rules: [], agentRules: [] };
+	assert.ok(!buildSystemPrompt('agent', env).includes('show_html_page'));
+	for (const mode of ['agent', 'ask', 'plan', 'debug'] as const) {
+		const set = getToolSet(mode, s.params.services);
+		assert.ok(set.byName.has('codebase_search') && set.byName.has('show_html_page'));
+		assert.ok(buildSystemPrompt(mode, { ...env, toolNames: new Set(set.byName.keys()) }).includes('show_html_page'));
+	}
+	const tools = getToolSet('agent', s.params.services);
+	assert.strictEqual(await runAgentLoop({ ...s.params, tools }), 'done');
+	assert.ok(s.requests[0].tools?.some(t => t.name === 'show_html_page'));
+	assert.strictEqual(s.parts.get('figure')?.status, 'done');
+	assert.deepStrictEqual(s.parts.get('figure')?.args, args);
+	assert.strictEqual(s.approvals.length, 0);
+});
+
+test('CLI visualizer emits a restorable page without echoing the source to the model', async () => {
+	await import('./vscodeStub');
+	const { getToolSet } = await import('../tools');
+	const s = setup(() => [], []);
+	const host = createCliToolHost({ ...s.params, tools: getToolSet('agent', s.params.services) });
+	const name = 'show_html_page';
+	assert.ok(host.schemas.some(schema => schema.name === name));
+	const args = { title: 'Ping replay', html: '<button>Replay</button>', height: 225 };
+	const reply = await host.execute({ id: 'page', name, args });
+	assert.strictEqual(reply.error, undefined);
+	assert.ok(!reply.text.includes(args.html));
+	const saved = JSON.parse(JSON.stringify(s.parts.get('page')));
+	assert.strictEqual(saved.status, 'done');
+	assert.deepStrictEqual(saved.args, args);
+	for (const html of ['', '/tmp/page.html', '<p>' + 'x'.repeat(200000)]) {
+		assert.ok((await host.execute({ id: 'invalid', name, args: { html } })).error);
+		assert.strictEqual(s.parts.get('invalid')?.status, 'error');
+	}
+});
+
 test('CLI-hosted commands honor OpenCursor rejection without executing the command', async () => {
 	let executed = false;
 	const cmd = tool('run_terminal_cmd', false, async () => { executed = true; return { content: 'ran' }; });

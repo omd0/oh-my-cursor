@@ -23,10 +23,12 @@ import { runTerminalCmd } from './run_terminal_cmd';
 import { todoWrite } from './todo_write';
 import { writeFile } from './write_file';
 
+import { showHtmlPage } from './show_html_page';
+
 export type { ToolContext, ToolDef, ToolResult } from './types';
 
 export const BUILTIN_TOOLS: readonly ToolDef[] = [
-	readFile, listDir, globFileSearch, grep, codebaseSearch, editFile, writeFile, deleteFile,
+	readFile, listDir, globFileSearch, grep, codebaseSearch, showHtmlPage, editFile, writeFile, deleteFile,
 	runTerminalCmd, readLints, todoWrite, fetchUrl, fetchRules,
 ];
 

@@ -5,15 +5,18 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { test } from 'node:test';
-import { gortexRepos, gortexSearch } from '../gortex';
+import { gortexContextSearch, gortexRepos, gortexSearch } from '../gortex';
 
-test('native graph search confines daemon hits to eligible workspace files', async () => {
+test('native symbol and context searches confine daemon hits to eligible workspace files', async () => {
 	const dir = await realpath(await mkdtemp(path.join(tmpdir(), 'omc-graph-')));
 	const previous = process.env.GORTEX_DAEMON_SOCKET;
 	const socket = process.platform === 'win32' ? `\\\\.\\pipe\\omc-${process.pid}` : path.join(dir, 'daemon.sock');
 	const file = path.join(dir, 'match.ts');
+	const task = 'describe the matching behavior';
+	let contextRequest: unknown;
 	const server = createServer(client => {
 		let hello = true;
+		let context = false;
 		let buffer = '';
 		client.setEncoding('utf8');
 		client.on('data', chunk => {
@@ -23,12 +26,22 @@ test('native graph search confines daemon hits to eligible workspace files', asy
 			buffer = '';
 			if (hello) {
 				hello = false;
-				client.write(JSON.stringify({ ok: msg.mode === 'control' && msg.version === 1 }) + '\n');
+				context = msg.mode === 'mcp' && msg.cwd === dir;
+				client.write(JSON.stringify({ ok: (context || msg.mode === 'control') && msg.version === 1 }) + '\n');
 				return;
 			}
 			const tracked_repos = [{ prefix: 'local', path: dir, files: 3 }, { prefix: 'foreign', path: dir + '-other' }];
 			const hits = ['foreign/match.ts', 'local/hidden.ts', 'local/match.js', 'local/match.ts', 'local/match.ts'].map(file_path => ({ file_path, line: 1 }));
-			const result = msg.kind === 'status' ? { tracked_repos } : msg.kind === 'search_symbols' && msg.params.repo === 'local' ? { hits } : {};
+			if (context) {
+				contextRequest = msg;
+				const relevant_symbols = hits.map(({ file_path, line }) => ({ file_path, start_line: line }));
+				client.end([
+					{ jsonrpc: '2.0', method: 'notifications/message' },
+					{ jsonrpc: '2.0', id: msg.id, result: { structuredContent: { relevant_symbols } } },
+				].map(value => JSON.stringify(value)).join('\n') + '\n');
+				return;
+			}
+			const result = msg.kind === 'status' ? { tracked_repos } : msg.kind === 'search_symbols' && msg.params.repo === 'local' ? { hits: msg.params.query === task ? null : hits } : {};
 			client.end(JSON.stringify({ ok: true, result }) + '\n');
 		});
 	});
@@ -40,8 +53,13 @@ test('native graph search confines daemon hits to eligible workspace files', asy
 		const signal = new AbortController().signal;
 		const repos = await gortexRepos([dir], signal);
 		assert.deepEqual(repos.map(r => r.prefix), ['local']);
-		const hits = await gortexSearch(repos, 'match', { signal, roots: [dir], limit: 10, includeGlob: '*.ts', accepted: f => !f.endsWith('hidden.ts') });
-		assert.deepEqual(hits, [{ file, line: 1 }]);
+		const options = { signal, roots: [dir], limit: 10, includeGlob: '*.ts', accepted: (f: string) => !f.endsWith('hidden.ts') };
+		assert.deepEqual(await gortexSearch(repos, 'match', options), [{ file, line: 1 }]);
+		assert.deepEqual(await gortexSearch(repos, task, options), []);
+		assert.deepEqual(await gortexContextSearch(repos, task, options), [{ file, line: 1 }]);
+		assert.deepEqual(contextRequest, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
+			name: 'explore', arguments: { operation: 'context', task, options: { max_symbols: 20 }, output: { format: 'json' } },
+		} });
 		await assert.rejects(gortexRepos([dir], AbortSignal.abort()), { name: 'AbortError' });
 	} finally {
 		if (previous === undefined) { delete process.env.GORTEX_DAEMON_SOCKET; } else { process.env.GORTEX_DAEMON_SOCKET = previous; }

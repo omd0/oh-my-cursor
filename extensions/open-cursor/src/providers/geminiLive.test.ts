@@ -4,7 +4,43 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { GeminiLiveSession, type GeminiLiveEvents } from './geminiLive';
+import { GeminiLiveSession, voiceFollowUp, type GeminiLiveEvents, type VoiceProgress } from './geminiLive';
+
+test('a follow-up without a matching voice task starts a new turn only when idle', () => {
+	assert.equal(voiceFollowUp('idle'), 'send');
+	assert.equal(voiceFollowUp('stopping'), 'task_stopping');
+	for (const state of ['unavailable', 'working', 'needs_input'] as const) {
+		assert.equal(voiceFollowUp(state), 'different_task');
+	}
+});
+
+test('one spoken preview precedes completion on the same call without logging reply content', async t => {
+	const socket = new Socket();
+	const log: string[] = [];
+	let notify!: VoiceProgress;
+	let finish!: (answer: string) => void;
+	const reply = new Promise<string>(resolve => { finish = resolve; });
+	const session = sessionWith(socket, {
+		onCodingRequest: async (_, _signal, progress) => { notify = progress; return { reply }; },
+		onToolStatus: (name, status) => log.push(`${name}:${status}`),
+	});
+	t.after(() => session.dispose());
+	socket.receive({ setupComplete: {} });
+	socket.receive(codingCall('early'));
+	await Promise.resolve();
+	notify({ preview: 'المشكلة في الفلتر.' });
+	notify({ preview: 'Duplicate' });
+	const name = 'send_to_open_cursor';
+	assert.deepEqual(socket.sent.slice(1), [{ toolResponse: { functionResponses: [{
+		id: 'early', name, willContinue: true, scheduling: 'WHEN_IDLE', response: { status: 'preview', reply: 'المشكلة في الفلتر.' },
+	}] } }]);
+	finish('Full answer');
+	await new Promise(resolve => setImmediate(resolve));
+	assert.deepEqual(log, [`${name}:submitted`, `${name}:preview`, `${name}:completed`]);
+	assert.deepEqual(socket.sent[2], { toolResponse: { functionResponses: [{
+		id: 'early', name, scheduling: 'WHEN_IDLE', response: { status: 'completed', reply: 'Full answer' },
+	}] } });
+});
 
 class Socket extends EventTarget {
 	readyState = 1;

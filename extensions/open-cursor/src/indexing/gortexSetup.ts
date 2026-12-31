@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import * as path from 'node:path';
 import type { ICodebaseIndex, Services } from '../services';
-import { deleteIndex, status, tracking } from './gortexTracking';
+import { chooseFolder, deleteIndex, status, tracking } from './gortexTracking';
 import { inside } from './smartTrack';
 import { realpath } from 'node:fs/promises';
 import { manageEmbeddings } from './gortexModels';
@@ -136,16 +136,25 @@ async function models(index: ICodebaseIndex): Promise<void> {
 }
 
 export function registerGortexMenus(ctx: vscode.ExtensionContext, services: Services): void {
-	const { index, registry } = services;
+	const { index } = services;
 	let busy = false;
-	async function manage(action: 'smartTrack' | 'tracking' | 'deleteIndex'): Promise<void> {
+	async function reviewShards(): Promise<void> {
+		if (vscode.env.remoteName || !vscode.workspace.workspaceFolders?.length) { throw new Error('Open a trusted local workspace to review Smart Track.'); }
+		const root = await chooseFolder();
+		if (root && vscode.workspace.isTrusted) { await vscode.commands.executeCommand('openCursor.chat.startTask', `/smart track ${root}`, 'agent'); }
+	}
+	async function manage(action: 'tracking' | 'deleteIndex'): Promise<void> {
 		if (busy) { void vscode.window.showWarningMessage('A Gortex tracking operation is already running.'); return; }
+		const choice = action === 'tracking' ? await vscode.window.showQuickPick(['Smart Track', 'Track folder', 'Track large folder', 'Track as worktree', 'Refresh tracked root', 'Untrack…'], { title: 'Gortex · Repository tracking' }) : action;
+		if (!choice) { return; }
+		if (choice === 'Smart Track') { return reviewShards(); }
+		if (busy || !vscode.workspace.isTrusted) { return; }
 		busy = true;
 		try {
 			const binary = await findBinary();
 			if (!binary) { await setup(index); return; }
 			if (action === 'deleteIndex') { await deleteIndex(binary); }
-			else { await tracking(binary, registry, action === 'smartTrack'); }
+			else { await tracking(binary, choice); }
 		} finally {
 			busy = false;
 			if (vscode.workspace.getConfiguration('openCursor.index').get('backend') === 'gortex') { await index.rebuild(); }
@@ -153,7 +162,7 @@ export function registerGortexMenus(ctx: vscode.ExtensionContext, services: Serv
 	}
 	for (const [name, menu] of [
 		['setup', setup], ['embeddings', models], ['graph', () => openGraph(ctx)],
-		['smartTrack', () => manage('smartTrack')], ['tracking', () => manage('tracking')], ['deleteIndex', () => manage('deleteIndex')],
+		['smartTrack', reviewShards], ['tracking', () => manage('tracking')], ['deleteIndex', () => manage('deleteIndex')],
 	] as const) {
 		ctx.subscriptions.push(vscode.commands.registerCommand(`openCursor.gortex.${name}`, async () => {
 			if (!vscode.workspace.isTrusted) { void vscode.window.showWarningMessage('Trust this workspace before managing Gortex.'); return; }

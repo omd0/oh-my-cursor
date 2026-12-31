@@ -6,10 +6,11 @@ import { randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
 import { LIVE_SPEEDS, type LiveCallState, type LiveControl } from '../shared/protocol';
 import { ENV_KEYS } from '../providers/catalog';
-import { GeminiLiveSession, type GeminiLiveCloseReason, type VoiceCodingResult, type VoiceDelivery, type VoiceProgress, type AgentState } from '../providers/geminiLive';
+import { GeminiLiveSession, voiceFollowUp, type GeminiLiveCloseReason, type VoiceCodingResult, type VoiceDelivery, type VoiceProgress, type AgentState } from '../providers/geminiLive';
 
 export interface VoiceTask {
 	readonly callId: string;
+	readonly delivery: VoiceDelivery;
 	readonly progress: VoiceProgress;
 	readonly onReply?: (reply?: string) => void;
 }
@@ -21,6 +22,7 @@ interface VoiceChat {
 	open(): Promise<void>;
 	activeId(): string | undefined;
 	currentTask(chatId: string): VoiceTask | undefined;
+	canSteerLive(chatId: string): boolean;
 	submit(chatId: string, text: string, task: VoiceTask, target?: VoiceTask): void;
 	control(chatId: string, callId: string, action: 'status' | 'cancel'): AgentState;
 }
@@ -51,6 +53,7 @@ const problems: Record<GeminiLiveCloseReason, string> = {
 
 export class GeminiLiveController implements vscode.Disposable {
 	private call?: Call;
+	private output?: vscode.OutputChannel;
 	private recent?: Pick<Call, 'chatId' | 'lines'>;
 
 	private async showTranscript(): Promise<void> {
@@ -136,6 +139,13 @@ export class GeminiLiveController implements vscode.Disposable {
 			if (this.call !== call) { return; }
 			if (!allowed || this.chat.activeId() !== call.chatId) { this.stop(); return; }
 			call.session = GeminiLiveSession.connect(key, {
+				onToolStatus: (name, status) => {
+					if (!this.output) {
+						this.output = vscode.window.createOutputChannel('OpenCursor Gemini Live');
+						this.ctx.subscriptions.push(this.output);
+					}
+					this.output.appendLine(`${new Date().toISOString()} ${name}: ${status}`);
+				},
 				onReady: () => {
 					this.status.text = '$(debug-stop) Gemini Live: Close';
 					call.startedAt = Date.now();
@@ -220,23 +230,39 @@ export class GeminiLiveController implements vscode.Disposable {
 
 	private async review(call: Call, prompt: string, signal: AbortSignal, progress: VoiceProgress, delivery: VoiceDelivery): Promise<VoiceCodingResult> {
 		const chatId = call.chatId;
-		if (!chatId || chatId !== this.chat.activeId() || call.reviewing || this.call !== call || signal.aborted) { return 'unavailable'; }
-		const target = delivery === 'steer' ? this.chat.currentTask(chatId) : undefined;
-		if (delivery === 'steer' && target?.callId !== call.id) { return 'unavailable'; }
+		if (!chatId || chatId !== this.chat.activeId() || this.call !== call || signal.aborted) { return 'chat_inactive'; }
+		if (call.reviewing) { return 'confirmation_pending'; }
+		const current = this.chat.currentTask(chatId);
+		const sameCall = current?.callId === call.id;
+		const live = sameCall && this.chat.canSteerLive(chatId);
+		// A spoken follow-up often arrives after the previous reply has finished.
+		const followUp = delivery === 'steer' && !sameCall;
+		if (followUp) {
+			const route = voiceFollowUp(this.chat.control(chatId, call.id, 'status'));
+			if (route !== 'send') { return route; }
+			delivery = route;
+		}
+		const target = sameCall && (delivery === 'steer' || (delivery === 'send' && live)) ? current : undefined;
 		call.reviewing = true;
 		try {
 			if (call.confirmBeforeSend) {
-				const choice = await vscode.window.showWarningMessage(target ? 'Interrupt the current voice task and continue with this correction?' : 'Send this Gemini Live request to Agent in the current chat?', { modal: true, detail: prompt }, target ? 'Steer Agent' : 'Send to Agent');
+				const choice = await vscode.window.showWarningMessage(target ? (live ? 'Guide the current voice task without interrupting it?' : 'Interrupt the current voice task and continue with this correction?') : 'Send this Gemini Live request to Agent in the current chat?', { modal: true, detail: prompt }, target ? 'Steer Agent' : 'Send to Agent');
 				if (!choice || signal.aborted || this.call !== call) { return 'declined'; }
 			}
 			// A confirmation can outlive the original turn, even within the same call.
-			if (chatId !== this.chat.activeId() || (target && this.chat.currentTask(chatId) !== target)) { return 'unavailable'; }
+			if (chatId !== this.chat.activeId()) { return 'chat_inactive'; }
 			const state = this.chat.control(chatId, call.id, 'status');
+			if (followUp && state !== 'idle') { return 'task_changed'; }
+			if (target) {
+				if (state === 'needs_input') { return 'approval_required'; }
+				if (state === 'stopping') { return 'task_stopping'; }
+				if (state !== 'working' || this.chat.currentTask(chatId) !== target || (live && !this.chat.canSteerLive(chatId))) { return 'task_changed'; }
+			}
 			const status = target ? 'steering' : state === 'idle' ? 'submitted' : 'queued';
-			// A spoken task is always ordinary text, never a chat slash command.
-			const text = target ? `Voice correction: Continue the interrupted task with this change: ${prompt}` : `Voice request: ${prompt}`;
+			// Keep speech distinct from slash commands even if restored from disk.
+			const text = `[Voice] ${prompt}`;
 			const active = () => !signal.aborted && this.call === call && this.chat.activeId() === chatId;
-			const task: VoiceTask = { callId: call.id, progress: state => { if (active()) { progress(state); } } };
+			const task: VoiceTask = { callId: call.id, delivery, progress: state => { if (active()) { progress(state); } } };
 			if (!call.readReplies) {
 				this.chat.submit(chatId, text, task, target);
 				return status;

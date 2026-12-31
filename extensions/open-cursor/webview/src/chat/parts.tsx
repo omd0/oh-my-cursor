@@ -10,6 +10,7 @@ import { thoughtTail, thoughtTopic } from './live';
 import { Markdown } from './markdown';
 import { post } from './host';
 import { HelpJumpRow } from './help';
+import { Visualizer } from './visualizer';
 import { KIND_ICON, basename, dirname, formatDuration } from './util';
 
 export function ContextPill({ item, onRemove, suggested, onClick }: {
@@ -358,6 +359,9 @@ export const ErrorCard = memo(function ErrorCard({ message, action, switchTo, fi
 export const ToolPartView = memo(function ToolPartView({ part, chatId }: { readonly part: ToolPart; readonly chatId: string }): ReactElement {
 	if (part.status === 'awaiting-approval') { return <ApprovalCard part={part} chatId={chatId} />; }
 	if (part.edit) { return <EditRow part={part} />; }
+	if (part.name === 'show_html_page' && part.status === 'done' && typeof part.args?.html === 'string' && part.args.html.length <= 200000) {
+		return <Visualizer html={part.args.html} height={part.args.height} title={part.title} />;
+	}
 	if (part.name === 'open_in_app') { return <HelpJumpRow part={part} />; }
 	return <ToolRow part={part} />;
 });
