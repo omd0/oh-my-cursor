@@ -9,7 +9,7 @@ import { $, append, addDisposableListener, EventType, getTotalWidth } from '../.
 import { Emitter, Event } from '../../../../base/common/event.js';
 import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 import { ResourceMap } from '../../../../base/common/map.js';
-import { URI } from '../../../../base/common/uri.js';
+import { URI, UriComponents } from '../../../../base/common/uri.js';
 import { ICodeEditor, IOverlayWidget, IOverlayWidgetPosition, IViewZone } from '../../../../editor/browser/editorBrowser.js';
 import { EditorContributionInstantiation, registerEditorContribution } from '../../../../editor/browser/editorExtensions.js';
 import { LineSource, renderLines, RenderOptions } from '../../../../editor/browser/widget/diffEditor/components/diffEditorViewZones/renderLines.js';
@@ -77,11 +77,12 @@ class OpenCursorDiffService implements IOpenCursorDiffService {
 
 registerSingleton(IOpenCursorDiffService, OpenCursorDiffService, InstantiationType.Delayed);
 
-CommandsRegistry.registerCommand('_openCursor.diff.set', (accessor, uri: string, hunks: IPendingHunk[], meta?: { fileIndex: number; fileCount: number }) => {
-	accessor.get(IOpenCursorDiffService).set(URI.parse(uri), { hunks: hunks ?? [], fileIndex: meta?.fileIndex ?? 0, fileCount: meta?.fileCount ?? 1 });
+// URIs cross to the extension as objects: only those are translated when it runs on another machine (WSL, SSH)
+CommandsRegistry.registerCommand('_openCursor.diff.set', (accessor, uri: UriComponents, hunks: IPendingHunk[], meta?: { fileIndex: number; fileCount: number }) => {
+	accessor.get(IOpenCursorDiffService).set(URI.revive(uri), { hunks: hunks ?? [], fileIndex: meta?.fileIndex ?? 0, fileCount: meta?.fileCount ?? 1 });
 });
-CommandsRegistry.registerCommand('_openCursor.diff.clear', (accessor, uri: string) => {
-	accessor.get(IOpenCursorDiffService).clear(URI.parse(uri));
+CommandsRegistry.registerCommand('_openCursor.diff.clear', (accessor, uri: UriComponents) => {
+	accessor.get(IOpenCursorDiffService).clear(URI.revive(uri));
 });
 
 const addedLineDecoration = ModelDecorationOptions.register({
@@ -121,19 +122,29 @@ class HunkWidget implements IOverlayWidget {
 		keep.textContent = labelWithKey('Keep', keybindingService, 'openCursor.diff.acceptHunk');
 		this._store.add(addDisposableListener(undo, EventType.CLICK, e => {
 			e.preventDefault();
-			commandService.executeCommand('openCursor.diff.rejectHunk', this._uri.toString(), this._hunkId);
+			commandService.executeCommand('openCursor.diff.rejectHunk', this._uri, this._hunkId);
 		}));
 		this._store.add(addDisposableListener(keep, EventType.CLICK, e => {
 			e.preventDefault();
-			commandService.executeCommand('openCursor.diff.acceptHunk', this._uri.toString(), this._hunkId);
+			commandService.executeCommand('openCursor.diff.acceptHunk', this._uri, this._hunkId);
 		}));
 		this._editor.addOverlayWidget(this);
 	}
 
-	layout(afterLineNumber: number, removedHeightPx: number): void {
-		const { contentLeft, contentWidth, verticalScrollbarWidth } = this._editor.getLayoutInfo();
-		const lineHeight = this._editor.getOption(EditorOption.lineHeight);
-		const top = (afterLineNumber === 0 ? 0 : this._editor.getTopForLineNumber(afterLineNumber) + lineHeight) - removedHeightPx - this._editor.getScrollTop();
+	/** The removed lines are a view zone after `afterLineNumber`, and the added lines follow it. */
+	layout(afterLineNumber: number, addedCount: number, removedHeightPx: number): void {
+		const { contentLeft, contentWidth, verticalScrollbarWidth, height } = this._editor.getLayoutInfo();
+		const scrollTop = this._editor.getScrollTop();
+		// measured up from the next line, since other zones such as the Cmd+K box sit above the removed lines
+		const last = this._editor.getModel()?.getLineCount() ?? 0;
+		const top = (afterLineNumber < last ? this._editor.getTopForLineNumber(afterLineNumber + 1) - removedHeightPx : this._editor.getBottomForLineNumber(afterLineNumber)) - scrollTop;
+		const bottom = addedCount > 0 ? this._editor.getBottomForLineNumber(afterLineNumber + addedCount) - scrollTop : top + removedHeightPx;
+		// a widget without a position is still drawn, so one that belongs to a hunk out of view has to be hidden
+		const visible = bottom > 0 && top < height;
+		this._domNode.style.display = visible ? '' : 'none';
+		if (!visible) {
+			return;
+		}
 		this._position = {
 			preference: {
 				top: Math.max(0, top - 22),
@@ -176,17 +187,17 @@ class ReviewBarWidget implements IOverlayWidget {
 		next.textContent = '›';
 		this._hunks = append(this._domNode, $('span.oc-review-hunks'));
 		const undo = append(this._domNode, $('button.oc-review-btn.oc-undo'));
-		undo.textContent = labelWithKey('Undo File', keybindingService, 'openCursor.diff.rejectFile');
+		setLabelWithKey(undo, 'Undo File', keybindingService, 'openCursor.diff.rejectFile');
 		const keep = append(this._domNode, $('button.oc-review-btn.oc-keep'));
-		keep.textContent = labelWithKey('Keep File', keybindingService, 'openCursor.diff.acceptFile');
+		setLabelWithKey(keep, 'Keep File', keybindingService, 'openCursor.diff.acceptFile');
 		const run = (id: string, ...args: unknown[]) => (e: MouseEvent) => {
 			e.preventDefault();
 			commandService.executeCommand(id, ...args);
 		};
 		this._store.add(addDisposableListener(prev, EventType.CLICK, run('openCursor.diff.prevFile')));
 		this._store.add(addDisposableListener(next, EventType.CLICK, run('openCursor.diff.nextFile')));
-		this._store.add(addDisposableListener(undo, EventType.CLICK, run('openCursor.diff.rejectFile', this._uri.toString())));
-		this._store.add(addDisposableListener(keep, EventType.CLICK, run('openCursor.diff.acceptFile', this._uri.toString())));
+		this._store.add(addDisposableListener(undo, EventType.CLICK, run('openCursor.diff.rejectFile', this._uri)));
+		this._store.add(addDisposableListener(keep, EventType.CLICK, run('openCursor.diff.acceptFile', this._uri)));
 		this._editor.addOverlayWidget(this);
 	}
 
@@ -200,6 +211,9 @@ class ReviewBarWidget implements IOverlayWidget {
 	getDomNode() { return this._domNode; }
 	getPosition(): IOverlayWidgetPosition | null {
 		const { width, height } = this._editor.getLayoutInfo();
+		// a small editor shows the buttons without their shortcuts
+		this._domNode.classList.remove('oc-narrow');
+		this._domNode.classList.toggle('oc-narrow', this._domNode.offsetWidth > width - 24);
 		const w = this._domNode.offsetWidth || 360;
 		return { preference: { top: height - 52, left: Math.max(8, (width - w) / 2) }, stackOrdinal: 3 };
 	}
@@ -207,6 +221,15 @@ class ReviewBarWidget implements IOverlayWidget {
 	dispose(): void {
 		this._store.dispose();
 		this._editor.removeOverlayWidget(this);
+	}
+}
+
+function setLabelWithKey(button: HTMLElement, label: string, keybindingService: IKeybindingService, commandId: string): void {
+	const key = keybindingService.lookupKeybinding(commandId)?.getLabel();
+	button.textContent = label;
+	if (key) {
+		append(button, $('span.oc-review-key')).textContent = ` ${key}`;
+		button.title = `${label} (${key})`;
 	}
 }
 
@@ -301,14 +324,17 @@ export class OpenCursorDiffContribution extends Disposable implements IEditorCon
 		});
 		this._decorations.set(decorations);
 
-		const layoutWidgets = () => placed.forEach(p => p.widget.layout(p.afterLine, p.removedPx));
+		const layoutWidgets = () => placed.forEach(p => p.widget.layout(p.afterLine, p.hunk.addedCount, p.removedPx));
 		layoutWidgets();
 		this._renderStore.add(this._editor.onDidScrollChange(layoutWidgets));
 		this._renderStore.add(this._editor.onDidLayoutChange(layoutWidgets));
+		// the Cmd+K box opening above a hunk moves it
+		this._renderStore.add(this._editor.onDidChangeViewZones(layoutWidgets));
 
 		const bar = new ReviewBarWidget(this._editor, model.uri, this._commandService, this._keybindingService);
 		bar.update(state);
 		this._renderStore.add(bar);
+		this._renderStore.add(this._editor.onDidLayoutChange(() => this._editor.layoutOverlayWidget(bar)));
 	}
 
 	/** Renders original lines with real syntax colours through a throwaway text model. */

@@ -155,7 +155,7 @@ export function Composer({ chat, liveCall, models, settings, mode, modelId, text
 
 	const slashQuery = useMemo(() => {
 		if (mention) { return undefined; }
-		const m = /^\/([\w:.-]*)$/.exec(text);
+		const m = /^[/$]([\w:.-]*)$/.exec(text);
 		return m && caret === text.length && dismissedAt !== -2 ? m[1] : undefined;
 	}, [text, caret, mention, dismissedAt]);
 
@@ -188,14 +188,15 @@ export function Composer({ chat, liveCall, models, settings, mode, modelId, text
 
 	const slashRows = useMemo(() => {
 		if (slashQuery === undefined) { return []; }
-		const all: (SlashCommandInfo & { builtin?: true })[] = [...slash, ...BUILTIN_SLASH.filter(b => !slash.some(s => s.name === b.name))];
+		// `$` lists skills alone, as in Codex
+		const all: (SlashCommandInfo & { builtin?: true })[] = text.startsWith('$') ? slash.filter(s => s.skill) : [...slash, ...BUILTIN_SLASH.filter(b => !slash.some(s => s.name === b.name))];
 		return all
 			.map(c => ({ c, s: slashQuery ? fuzzyScore(slashQuery, c.name) : 0 }))
 			.filter(x => x.s >= 0)
 			.sort((a, b) => b.s - a.s)
 			.map(x => x.c)
-			.slice(0, 12);
-	}, [slash, slashQuery]);
+			.slice(0, 60);
+	}, [slash, slashQuery, text]);
 
 	const popupOpen = (mention && mentionRows.length > 0) || slashRows.length > 0;
 	const rowCount = mention ? mentionRows.length : slashRows.length;
@@ -321,26 +322,31 @@ export function Composer({ chat, liveCall, models, settings, mode, modelId, text
 		}
 	};
 
-	const addImageFile = (file: File): void => {
-		if (file.size > MAX_IMAGE_BYTES) {
-			setImageNote('Image is over 5 MB and was not added.');
-			return;
-		}
-		const reader = new FileReader();
-		reader.onload = () => {
-			const dataUrl = String(reader.result);
-			const name = file.name && file.name !== 'image.png' ? file.name : 'Pasted image';
-			post({ type: 'pasteImage', dataUrl, name });
-			onContexts([...contexts, { id: localId('img'), kind: 'image', label: name, content: dataUrl }]);
-		};
-		reader.readAsDataURL(file);
+	const latest = useRef(contexts);
+	latest.current = contexts;
+	const addImages = async (files: File[]): Promise<void> => {
+		const fits = files.filter(f => f.size <= MAX_IMAGE_BYTES);
+		if (fits.length < files.length) { setImageNote('Images over 5 MB were not added.'); }
+		const read = (file: File): Promise<ContextItem | undefined> => new Promise(resolve => {
+			const reader = new FileReader();
+			reader.onload = () => {
+				const dataUrl = String(reader.result);
+				const name = file.name && file.name !== 'image.png' ? file.name : 'Pasted image';
+				post({ type: 'pasteImage', dataUrl, name });
+				resolve({ id: localId('img'), kind: 'image', label: name, content: dataUrl });
+			};
+			reader.onerror = () => resolve(undefined);
+			reader.readAsDataURL(file);
+		});
+		const added = (await Promise.all(fits.map(read))).filter((x): x is ContextItem => !!x);
+		if (added.length) { onContexts([...latest.current, ...added]); }
 	};
 
 	const onPaste = (e: ClipboardEvent<HTMLTextAreaElement>): void => {
 		const files = [...e.clipboardData.files].filter(f => f.type.startsWith('image/'));
 		if (files.length) {
 			e.preventDefault();
-			files.forEach(addImageFile);
+			void addImages(files);
 		}
 	};
 
@@ -350,7 +356,7 @@ export function Composer({ chat, liveCall, models, settings, mode, modelId, text
 		const uriList = e.dataTransfer.getData('text/uri-list');
 		if (files.length) {
 			e.preventDefault();
-			files.forEach(addImageFile);
+			void addImages(files);
 		} else if (uriList) {
 			e.preventDefault();
 			const added: ContextItem[] = [];
@@ -418,7 +424,7 @@ export function Composer({ chat, liveCall, models, settings, mode, modelId, text
 						) : (
 							slashRows.map((c, i) => (
 								<div key={c.name} role="option" aria-selected={i === index} data-hot={i === index} className={'oc-popup-row' + (i === index ? ' is-hot' : '')} onMouseEnter={() => setIndex(i)} onMouseDown={e => { e.preventDefault(); pickSlash(c); }}>
-									<Icon name="slash" size={14} className="oc-popup-icon" />
+									<Icon name={c.skill ? 'book' : 'slash'} size={14} className="oc-popup-icon" />
 									<span className="oc-popup-label">{c.name}</span>
 									<span className="oc-popup-detail">{c.description}</span>
 								</div>

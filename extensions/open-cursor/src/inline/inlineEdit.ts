@@ -7,12 +7,13 @@ import * as vscode from 'vscode';
 import type { Services } from '../services';
 import { FenceParser } from './fence';
 import { holdSaves } from '../edits/fileOps';
+import type { IPendingEditsInternal } from '../edits/pendingEdits';
 import { listCliTextModels, pickEditorModel, streamEditorText } from './oneshot';
-import { INLINE_SYSTEM, buildInlinePrompt, computeRegion, type Region, type Sel } from './region';
+import { INLINE_SYSTEM, buildInlinePrompt, computeRegion, findReplacement, withoutReplacement, type Region, type Sel } from './region';
 
 export interface InlineSubmitArgs {
 	sessionId: string;
-	uri: string;
+	uri: vscode.Uri;
 	selection: Sel;
 	prompt: string;
 	modelId?: string;
@@ -30,6 +31,8 @@ interface Session {
 	startLine: number;
 	kind: Region['kind'];
 	applied: boolean;
+	/** True when the file's review holds other pending changes, from an agent or another inline edit. */
+	shared?: boolean;
 	/** Replacement before the running follow-up; undefined on the first run. */
 	prior?: string;
 	abort?: AbortController;
@@ -55,19 +58,7 @@ export function registerInlineEdit(ctx: vscode.ExtensionContext, services: Servi
 	async function relocate(s: Session): Promise<boolean> {
 		let text: string;
 		try { text = (await vscode.workspace.openTextDocument(s.uri)).getText(); } catch { return false; }
-		if (text === s.before + s.replacement + s.after) { return true; }
-		let idx = -1;
-		if (s.replacement) {
-			let best = Infinity;
-			for (let i = text.indexOf(s.replacement); i >= 0; i = text.indexOf(s.replacement, i + 1)) {
-				const d = Math.abs(i - s.before.length);
-				if (d < best) { best = d; idx = i; }
-			}
-		} else if (text.startsWith(s.before)) {
-			idx = s.before.length;
-		} else if (text.endsWith(s.after)) {
-			idx = text.length - s.after.length;
-		}
+		const idx = findReplacement(text, s);
 		if (idx < 0) { return false; }
 		s.before = text.slice(0, idx);
 		s.after = text.slice(idx + s.replacement.length);
@@ -95,10 +86,17 @@ export function registerInlineEdit(ctx: vscode.ExtensionContext, services: Servi
 		return false;
 	}
 
+	/** Called before the first write of `s`. If a review of the file is open already, no inline edit in it may end it. */
+	function noteShared(s: Session): void {
+		const key = s.uri.toString();
+		if (!services.pendingEdits.getFiles().some(f => f.uri === key)) { return; }
+		for (const o of sessions.values()) { if (o.uri.toString() === key) { o.shared = true; } }
+	}
+
 	function eolOf(doc: vscode.TextDocument): string { return doc.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n'; }
 
 	async function submit(args: InlineSubmitArgs): Promise<void> {
-		const uri = vscode.Uri.parse(args.uri);
+		const uri = args.uri;
 		const doc = await vscode.workspace.openTextDocument(uri);
 		const eol = eolOf(doc);
 		const model = await pickEditorModel(services, 'inline', args.modelId);
@@ -154,6 +152,7 @@ export function registerInlineEdit(ctx: vscode.ExtensionContext, services: Servi
 				if (ac.signal.aborted) { return; }
 				if (!(await relocate(session))) { lost = true; ac.abort(); return; }
 				const repl = toDoc(code);
+				if (!session.applied) { noteShared(session); }
 				if (!(await applyReplacement(session, repl))) { lost = true; ac.abort(); return; }
 				session.replacement = repl;
 				session.applied = true;
@@ -229,7 +228,7 @@ export function registerInlineEdit(ctx: vscode.ExtensionContext, services: Servi
 		s.abort?.abort();
 		sessions.delete(sessionId);
 		if (s.applied) {
-			await services.pendingEdits.acceptFile(s.uri);
+			await (services.pendingEdits as IPendingEditsInternal).acceptEdit(s.uri, text => withoutReplacement(text, s, s.original), !s.shared);
 			// the one save, now that the edit is final
 			try { const d = await vscode.workspace.openTextDocument(s.uri); if (d.isDirty) { await d.save(); } } catch { /* leave it dirty */ }
 		}
@@ -267,7 +266,7 @@ export function registerInlineEdit(ctx: vscode.ExtensionContext, services: Servi
 		listeners.set(sessionId, (st, m) => { if (st === 'error') { failure.message = m ?? 'Edit failed'; } });
 		await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'OpenCursor: editing…', cancellable: true }, async (_p, token) => {
 			token.onCancellationRequested(() => { void cancel(sessionId); });
-			await submit({ sessionId, uri: editor.document.uri.toString(), selection: { startLine: sel.start.line, startCol: sel.start.character, endLine: sel.end.line, endCol: sel.end.character }, prompt });
+			await submit({ sessionId, uri: editor.document.uri, selection: { startLine: sel.start.line, startCol: sel.start.character, endLine: sel.end.line, endCol: sel.end.character }, prompt });
 		});
 		listeners.delete(sessionId);
 		if (failure.message) { void vscode.window.showErrorMessage(failure.message); return; }

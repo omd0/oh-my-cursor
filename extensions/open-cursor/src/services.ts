@@ -8,8 +8,11 @@ import type { PendingFileEdit, ContextItem, ModelOption } from './shared/protoco
 
 export interface IProviderRegistry {
 	readonly onDidChangeModels: vscode.Event<void>;
+	/** The models offered in the picker. */
 	getModels(): ModelInfo[];
 	listOptions(): Promise<ModelOption[]>;
+	/** Every known model, the hidden ones too. */
+	getAllModels(): ModelInfo[];
 	getModel(id: string): ModelInfo | undefined;
 	/** Falls back to the first model that has a key. */
 	getDefaultModel(purpose: 'chat' | 'inline' | 'tab'): ModelInfo | undefined;
@@ -103,9 +106,9 @@ export interface ICodebaseIndex {
 
 export interface IContextService {
 	/** Always-on rules, AGENTS.md, legacy .cursorrules, user rules, plus rules whose glob matches `files`. */
-	getRules(files: string[]): Promise<{ name: string; source: string; content: string; description?: string; agentRequested?: boolean }[]>;
+	getRules(files: string[]): Promise<{ name: string; source: string; content: string; description?: string; agentRequested?: boolean; skill?: boolean }[]>;
 	/** From .cursor/commands/*.md and ~/.open-cursor/commands/*.md */
-	getSlashCommands(): Promise<{ name: string; description: string; source: string; content: string }[]>;
+	getSlashCommands(): Promise<{ name: string; description: string; source: string; content: string; skill?: boolean }[]>;
 	searchMentions(query: string, kind?: ContextItem['kind']): Promise<ContextItem[]>;
 	resolve(item: ContextItem): Promise<string>;
 }

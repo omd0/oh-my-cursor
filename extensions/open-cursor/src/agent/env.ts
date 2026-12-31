@@ -6,7 +6,7 @@ import * as vscode from 'vscode';
 import * as os from 'os';
 import * as nodePath from 'path';
 import { DEFAULT_ALLOWLIST, DEFAULT_DENYLIST, type AutoRun } from './approval';
-import { toDisplayPath } from '../context/paths';
+import { toDisplayPath, uriFromWebview } from '../context/paths';
 import type { ContextItem, ChatMode, Effort, UiSettings } from '../shared/protocol';
 import type { PromptEnv, PromptRule } from './prompts';
 
@@ -84,7 +84,9 @@ export function editorSnapshot(): Pick<PromptEnv, 'activeFile' | 'openFiles'> {
 
 export function buildEnv(rules: PromptRule[], agentRules: { name: string; description: string }[]): PromptEnv {
 	const snap = editorSnapshot();
-	const shell = process.env.SHELL ? nodePath.basename(process.env.SHELL) : vscode.env.shell ? nodePath.basename(vscode.env.shell) : undefined;
+	// On Windows SHELL is only set when the editor was started from Git Bash; commands run in the terminal's shell.
+	const shellPath = process.platform === 'win32' ? vscode.env.shell || 'powershell.exe' : process.env.SHELL || vscode.env.shell;
+	const shell = shellPath ? nodePath.basename(shellPath) : undefined;
 	return {
 		os: `${process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'Linux'} ${os.release()} (${process.arch})`,
 		shell,
@@ -102,7 +104,7 @@ export function referencedFiles(items: readonly ContextItem[]): string[] {
 	const out = new Set<string>();
 	for (const i of items) {
 		if (i.uri && (i.kind === 'file' || i.kind === 'code' || i.kind === 'selection' || i.kind === 'lints')) {
-			try { out.add(toDisplayPath(vscode.Uri.parse(i.uri))); } catch { /* bad uri */ }
+			try { out.add(toDisplayPath(uriFromWebview(i.uri))); } catch { /* bad uri */ }
 		}
 	}
 	const snap = editorSnapshot();
