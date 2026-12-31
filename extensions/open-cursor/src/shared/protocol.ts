@@ -17,6 +17,7 @@ export type ContextKind =
 	| 'rule' // a .cursor/rules file
 	| 'chat' // a past chat (summary is injected)
 	| 'lints' // current diagnostics
+	| 'page' // an element or the console of a page in the built-in browser
 	| 'image';
 
 export interface ContextItem {
@@ -248,6 +249,7 @@ export interface SlashCommandInfo {
 	readonly name: string; // without the leading slash
 	readonly description: string;
 	readonly source: string;
+	readonly skill?: boolean;
 }
 
 /** Ephemeral composer state. Never includes microphone data or the native capture token. */

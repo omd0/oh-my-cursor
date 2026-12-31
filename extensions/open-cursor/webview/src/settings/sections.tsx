@@ -5,6 +5,7 @@
 import { useState, type ReactElement } from 'react';
 import { Icon } from '../common/icons';
 import type {
+	CommandRow,
 	ConfigKey, ConfigValues, CustomModel, ProviderKey, ProviderRow, SettingsState,
 } from '../../../src/settings/protocol';
 import { cliModelId, isEditorCliAgent } from '../../../src/shared/cliModels';
@@ -191,7 +192,7 @@ function AddCustomModel({ state, set }: { readonly state: SettingsState; readonl
 
 function cliModelRows(state: SettingsState) {
 	const hidden = new Set(state.config['models.hiddenCli']);
-	return state.config['cli.enabled'] ? state.cli.filter(a => a.installed).flatMap(a => a.models.map(m => {
+	return state.config['cli.enabled'] ? state.cli.filter(a => a.installed && !state.config['cli.hidden'].includes(a.id)).flatMap(a => a.models.map(m => {
 		const id = cliModelId(a.id, m.id);
 		return {
 			id, label: `${a.label}: ${m.label}`, group: a.label, enabled: !hidden.has(id),
@@ -248,7 +249,7 @@ export function Models({ state, verify, set, send }: SectionProps): ReactElement
 	return (
 		<Page title="Models" lead="Bring your own keys, local servers, or the agent CLIs you already pay for. Keys live in your system keychain and never leave this machine except to call the provider.">
 			<Group title="Defaults">
-				<Row label="Chat and agent" desc="Used for new chats."><Select label="Default chat model" width={260} value={c['models.default']} onChange={v => set('models.default', v)} options={[automatic, ...cliOptions, ...providerOptions]} /></Row>
+				<Row label="Chat and agent" desc="Used for new chats. Automatic starts with the model you picked last."><Select label="Default chat model" width={260} value={c['models.default']} onChange={v => set('models.default', v)} options={[automatic, ...cliOptions, ...providerOptions]} /></Row>
 				<Row label={'Inline edit (' + MOD + 'K)'} desc="Pick a fast model."><Select label="Inline edit model" width={260} value={c['models.inline']} onChange={v => set('models.inline', v)} options={[automatic, ...cliEditorOptions, ...providerOptions]} /></Row>
 				<Row label="Tab completion" desc="Fill-in-the-middle models are fastest. Agent CLIs use text prompts."><Select label="Tab model" width={260} value={c['models.tab']} onChange={v => set('models.tab', v)} options={tabOptions} /></Row>
 			</Group>
@@ -310,6 +311,7 @@ export function Models({ state, verify, set, send }: SectionProps): ReactElement
 
 export function Subscriptions({ state, set, send }: SectionProps): ReactElement {
 	const on = state.config['cli.enabled'];
+	const hidden = state.config['cli.hidden'];
 	return (
 		<Page title="Subscriptions" lead="Run an agent CLI you already pay for as the backend of a chat. OpenCursor keeps the editing, review and checkpoints; the CLI does the thinking and tool use.">
 			<Group>
@@ -328,6 +330,7 @@ export function Subscriptions({ state, set, send }: SectionProps): ReactElement 
 							{a.installed ? (
 								<span className={'st-pill' + (a.loggedIn ? ' is-ok' : a.loggedIn === false ? ' is-warn' : '')}>{a.loggedIn ? 'Signed in' : a.loggedIn === false ? 'Not signed in' : 'Sign-in unknown'}</span>
 							) : <span className="st-pill">Not found</span>}
+							{a.installed ? <div className="st-row-control"><Toggle label={'Show ' + a.label + ' in the model picker'} checked={!hidden.includes(a.id)} onChange={v => set('cli.hidden', v ? hidden.filter(x => x !== a.id) : [...hidden, a.id])} /></div> : null}
 						</div>
 						{a.installed ? (
 							<div className="st-row-desc">{a.binaryPath}{a.loggedIn === false ? <><br />{a.loginHint}</> : null}</div>
@@ -418,8 +421,19 @@ export function Rules({ state, set, send }: SectionProps): ReactElement {
 }
 
 export function Commands({ state, send }: SectionProps): ReactElement {
+	const commands = state.commands.filter(c => !c.skill);
+	const skills = state.commands.filter(c => c.skill);
+	const row = (c: CommandRow): ReactElement => (
+		<div key={c.name + c.source} className="st-row is-compact">
+			<div className="st-row-text">
+				<div className="st-row-label"><code className="st-slash">/{c.name}</code></div>
+				<div className="st-row-desc">{c.description ? c.description + ' · ' : ''}<code>{c.source}</code></div>
+			</div>
+			<div className="st-row-control"><Button small onClick={() => send({ type: 'openCommand', source: c.source })}>Open</Button></div>
+		</div>
+	);
 	return (
-		<Page title="Commands" lead="Type / in the chat to run one. Each command is a markdown file whose text becomes the prompt.">
+		<Page title="Commands and skills" lead="Type / in the chat to run one. Each command is a markdown file whose text becomes the prompt.">
 			<Group
 				title="Slash commands"
 				actions={
@@ -429,16 +443,12 @@ export function Commands({ state, send }: SectionProps): ReactElement {
 					</>
 				}
 			>
-				{state.commands.length === 0 ? <Empty>No commands yet. Add a markdown file to <code>.open-cursor/commands</code> or <code>~/.open-cursor/commands</code>.</Empty> : null}
-				{state.commands.map(c => (
-					<div key={c.name + c.source} className="st-row is-compact">
-						<div className="st-row-text">
-							<div className="st-row-label"><code className="st-slash">/{c.name}</code></div>
-							<div className="st-row-desc">{c.description ? c.description + ' · ' : ''}<code>{c.source}</code></div>
-						</div>
-						<div className="st-row-control"><Button small onClick={() => send({ type: 'openCommand', source: c.source })}>Open</Button></div>
-					</div>
-				))}
+				{commands.length === 0 ? <Empty>No commands yet. Add a markdown file to <code>.open-cursor/commands</code> or <code>~/.open-cursor/commands</code>.</Empty> : null}
+				{commands.map(row)}
+			</Group>
+			<Group title="Skills" hint="A skill is a folder with a SKILL.md. The agent loads one when its description fits the task, or when you type / or $ and pick it.">
+				{skills.length === 0 ? <Empty>No skills yet. Put them in <code>.open-cursor/skills</code> in your project or home folder. Skills in <code>.agents</code>, <code>.claude</code>, <code>.cursor</code> and <code>.codex</code> are found too.</Empty> : null}
+				{skills.map(row)}
 			</Group>
 		</Page>
 	);

@@ -6,10 +6,16 @@ import * as vscode from 'vscode';
 import * as os from 'os';
 import * as fs from 'fs';
 import * as nodePath from 'path';
-import { pickRoot } from './pickRoot';
+import { pickRoot, splitRoot } from './pickRoot';
 
 export function workspaceRoots(): vscode.Uri[] {
 	return (vscode.workspace.workspaceFolders ?? []).map(f => f.uri);
+}
+
+/** Reads a URI that came from a webview. In a WSL or SSH window the workbench calls the files `vscode-remote:`, while this code runs next to them. */
+export function uriFromWebview(text: string): vscode.Uri {
+	const uri = vscode.Uri.parse(text);
+	return uri.scheme === 'vscode-remote' && vscode.env.remoteName && fs.existsSync(uri.path) ? vscode.Uri.file(uri.path) : uri;
 }
 
 export function primaryRoot(): vscode.Uri | undefined {
@@ -108,14 +114,13 @@ export function homeDir(): string {
 	return os.homedir();
 }
 
+/** The path inside its workspace folder, and that folder when the path names it. */
+export function ownerOf(p: string): { root?: vscode.Uri; rel: string } {
+	const folders = vscode.workspace.workspaceFolders ?? [];
+	const { index, rel } = splitRoot(p, folders.map(f => ({ name: f.name, path: f.uri.path })));
+	return { root: index === undefined ? undefined : folders[index].uri, rel };
+}
+
 export function normaliseToRelative(p: string): string {
-	const roots = workspaceRoots();
-	const posix = p.replace(/\\/g, '/');
-	for (const r of roots) {
-		const base = r.path.endsWith('/') ? r.path : r.path + '/';
-		if (posix.startsWith(base)) {
-			return posix.slice(base.length);
-		}
-	}
-	return posix.replace(/^\.\//, '');
+	return ownerOf(p).rel;
 }

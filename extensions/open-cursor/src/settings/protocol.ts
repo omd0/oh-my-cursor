@@ -12,7 +12,7 @@ export const SECTIONS: readonly { id: SettingsSection; label: string }[] = [
 	{ id: 'subscriptions', label: 'Subscriptions' },
 	{ id: 'tab', label: 'Tab' },
 	{ id: 'rules', label: 'Rules' },
-	{ id: 'commands', label: 'Commands' },
+	{ id: 'commands', label: 'Commands and skills' },
 	{ id: 'mcp', label: 'Tools and MCP' },
 	{ id: 'indexing', label: 'Indexing' },
 ];
@@ -45,6 +45,7 @@ export interface ConfigValues {
 	'models.tab': string;
 	'models.enabled': string[];
 	'models.hiddenCli': string[];
+	'models.hidden': string[];
 	'models.custom': CustomModel[];
 	'providers.ollama.baseUrl': string;
 	'providers.ollama.numCtx': number;
@@ -52,6 +53,7 @@ export interface ConfigValues {
 	'providers.custom.baseUrl': string;
 	'providers.openai.baseUrl': string;
 	'cli.enabled': boolean;
+	'cli.hidden': string[];
 	'tab.enabled': boolean;
 	'tab.debounceMs': number;
 	'rules.user': string;
@@ -79,6 +81,7 @@ export const CONFIG_DEFAULTS: ConfigValues = {
 	'models.tab': '',
 	'models.enabled': [],
 	'models.hiddenCli': [],
+	'models.hidden': [],
 	'models.custom': [],
 	'providers.ollama.baseUrl': 'http://localhost:11434',
 	'providers.ollama.numCtx': 16384,
@@ -86,6 +89,7 @@ export const CONFIG_DEFAULTS: ConfigValues = {
 	'providers.custom.baseUrl': '',
 	'providers.openai.baseUrl': '',
 	'cli.enabled': true,
+	'cli.hidden': [],
 	'tab.enabled': true,
 	'tab.debounceMs': 75,
 	'rules.user': '',
@@ -98,7 +102,7 @@ export interface ModelRow {
 	id: string;
 	label: string;
 	provider: ProviderKey;
-	/** Shown in the picker (not filtered out by models.enabled). */
+	/** Shown in the picker. */
 	enabled: boolean;
 	custom: boolean;
 	contextWindow: number;
@@ -123,6 +127,7 @@ export interface CliRow {
 	loggedIn?: boolean;
 	installHint: string;
 	loginHint: string;
+
 }
 
 export interface McpRow {
@@ -156,6 +161,7 @@ export interface CommandRow {
 	name: string;
 	description: string;
 	source: string;
+	skill?: boolean;
 }
 
 export interface SettingsState {

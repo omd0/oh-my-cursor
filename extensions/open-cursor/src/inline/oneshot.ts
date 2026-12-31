@@ -28,7 +28,7 @@ export async function listCliTextModels(services: Services): Promise<CliTextMode
 	const agents = await services.cli.detect().catch(() => []);
 	return agents.flatMap(a => {
 		const { id: agent, binaryPath: binary } = a;
-		if (!isEditorCliAgent(agent) || !binary || a.loggedIn === false) { return []; }
+		if (config.get<string[]>('cli.hidden', []).includes(agent) || !isEditorCliAgent(agent) || !binary || a.loggedIn === false) { return []; }
 		return a.models.flatMap(m => {
 			const id = cliModelId(agent, m.id);
 			return hidden.has(id) ? [] : [{ id, agent, binary, model: m.id, label: `${a.label}: ${m.label}`, supportsFim: false as const }];
@@ -47,16 +47,20 @@ export async function* streamEditorText(services: Services, req: {
 }): AsyncGenerator<string> {
 	const { model, system, user, signal } = req;
 	if ('agent' in model) {
-		const text = await runCliText({ agent: model.agent, binary: model.binary, model: model.model, system, user, signal,
-			env: await cliEnv(model.binary), timeoutMs: req.timeoutMs ?? 60_000 });
+		const text = await runCliText({
+			agent: model.agent, binary: model.binary, model: model.model, system, user, signal,
+			env: await cliEnv(model.binary), timeoutMs: req.timeoutMs ?? 60_000
+		});
 		if (text && !signal.aborted) { yield text; }
 		return;
 	}
-	for await (const ev of services.registry.stream({ model, system, signal,
+	for await (const ev of services.registry.stream({
+		model, system, signal,
 		messages: [{ role: 'user', content: [{ type: 'text', text: user }] }],
 		maxTokens: req.maxTokens, temperature: req.temperature, thinking: false,
 	})) {
 		if (ev.type === 'text') { yield ev.text; }
+		if (ev.type === 'done' && ev.stopReason === 'refusal') { throw new Error('The model declined this edit.'); }
 		if (ev.type === 'done' && ev.stopReason === 'error') { throw new Error('The model stopped with an error.'); }
 	}
 }
